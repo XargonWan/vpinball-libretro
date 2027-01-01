@@ -1,0 +1,3 @@
+[submodule "third-party/vpinball"]
+	path = third-party/vpinball
+	url = https://github.com/vpinball/vpinball
