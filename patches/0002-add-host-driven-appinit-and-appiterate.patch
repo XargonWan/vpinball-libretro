@@ -1,0 +1,42 @@
+diff --git a/lib/include/vpinball/VPinballLib_C.h b/lib/include/vpinball/VPinballLib_C.h
+index 40779e0b7..825d4d779 100644
+--- a/lib/include/vpinball/VPinballLib_C.h
++++ b/lib/include/vpinball/VPinballLib_C.h
+@@ -53,6 +53,14 @@ VPINBALLAPI void VPinballInit(VPinballEventCallback eventCallback, VPinballRumbl
+ VPINBALLAPI void VPinballLog(VPINBALL_LOG_LEVEL level, const char* message);
+ VPINBALLAPI void VPinballSetHint(const char* pName, const char* pValue);
+ 
++// Host-driven loop. Only for hosts that own the process main loop (for example a Libretro core) and
++// therefore do not use the SDL main callbacks: call VPinballAppInit() once from the main thread before
++// VPinballInit(), then VPinballAppIterate() once per host frame from the same thread.
++// VPinballAppIterate() runs the callbacks queued for the main thread, then advances the running
++// player by one game loop step (physics catch-up, script, audio and one rendered frame when due).
++VPINBALLAPI VPINBALL_STATUS VPinballAppInit();
++VPINBALLAPI void VPinballAppIterate();
++
+ // Settings
+ 
+ VPINBALLAPI int VPinballLoadValueInt(const char* pSectionName, const char* pKey, int defaultValue);
+diff --git a/lib/src/VPinballLib_C.cpp b/lib/src/VPinballLib_C.cpp
+index cf315328c..392a8e41a 100644
+--- a/lib/src/VPinballLib_C.cpp
++++ b/lib/src/VPinballLib_C.cpp
+@@ -35,6 +35,18 @@ void SDL_AppQuit(void *appstate, SDL_AppResult result)
+ }
+ #endif
+ 
++VPINBALLAPI VPINBALL_STATUS VPinballAppInit()
++{
++   return VPinballLib::VPinballLib::Instance().AppInit(0, nullptr) ? VPINBALL_STATUS_SUCCESS : VPINBALL_STATUS_FAILURE;
++}
++
++VPINBALLAPI void VPinballAppIterate()
++{
++   // Runs SDL_RunOnMainThread callbacks (table load hands the player creation over to the main thread)
++   SDL_PumpEvents();
++   VPinballLib::VPinballLib::Instance().AppIterate();
++}
++
+ VPINBALLAPI const char* VPinballGetVersionStringFull()
+ {
+    thread_local string version;

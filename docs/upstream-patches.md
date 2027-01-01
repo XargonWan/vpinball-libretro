@@ -10,9 +10,17 @@ It builds `libvpinball.so` from the existing mobile library target, with plugins
 - Verified: builds (Release, RENDERER=BGFX), exports 20 `VPinball*` C functions and no `SDL_App*`, loads and answers `VPinballGetVersionStringFull`. Not yet: init/play (needs patch 2, headless init + step).
 - Note: still compiled with `__LIBVPINBALL__`, so `g_isMobile` is true; decoupling is a later patch.
 
+### 0002-add-host-driven-appinit-and-appiterate.patch
+C API `VPinballAppInit()` / `VPinballAppIterate()` for hosts that own the main loop (no SDL main callbacks):
+AppIterate pumps SDL (runs main-thread callbacks queued by table load) then steps the player game loop once.
+- Verified with `tools/libvpinball_smoke.py` on Wayland + dummy audio, table `tests/assets/test000-default-table.vpx`:
+  INIT_COMPLETE, LOADING, PLAYER_READY, 300 iterations, Stop, PLAYER_CLOSED, clean exit (RESULT PASS).
+- Findings: a real display is still required (SDL `offscreen` driver and no display both fail: BGFX init / no video device),
+  and assets/fonts are looked up next to the host executable (no configurable root yet). Both feed patches 3 and 7.
+
 ## Planned (from the Milestone 0 analysis):
 1. Desktop build of libvpinball without SDL main callbacks / forced mobile mode.
-2. C API: headless init, single-step iteration.
+2. (done in 0002) C API single-step iteration. Still open: headless/offscreen init.
 3. External HW context or offscreen readback rendering.
 4. Injectable simulation clock.
 5. Pull-based audio backend.
