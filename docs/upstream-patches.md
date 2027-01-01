@@ -23,6 +23,13 @@ AppIterate pumps SDL (runs main-thread callbacks queued by table load) then step
 VPX windows on the user's desktop. Verified: 600 game-loop iterations with hidden Wayland windows, no stall, clean stop (smoke test
 with `VPX_HIDE_WINDOWS=1`). NOT verified yet: that frames are actually rendered while hidden, and how to read them (patch 4).
 
+### 0004-add-vpinballcaptureframe-in-memory-frame-readback.patch
+`VPinballCaptureFrame(callback, user)`: reuses the asynchronous BGFX screenshot readback of the playfield window but delivers
+8 bit sRGBA pixels to a callback (worker thread) instead of writing a file (filenames with the `vpx-host-frame-` prefix are routed to the sink).
+- Verified: hidden windows, 900 iterations, 11 frames received, see `docs/vpx-first-frame.png` (real table render, 3840x1200).
+- Known: readback is a GPU->CPU copy a few frames late (fine for the standard desktop core, not for the Quest/VR path);
+  the window layout is VPX's default (wide) and a touch overlay is drawn because the library is still built in "mobile" mode.
+
 ## Planned (from the Milestone 0 analysis):
 1. Desktop build of libvpinball without SDL main callbacks / forced mobile mode.
 2. (done in 0002) C API single-step iteration. Still open: headless/offscreen init.

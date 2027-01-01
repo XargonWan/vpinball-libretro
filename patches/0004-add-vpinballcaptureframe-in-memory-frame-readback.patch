@@ -1,0 +1,120 @@
+diff --git a/lib/include/vpinball/VPinballLib_C.h b/lib/include/vpinball/VPinballLib_C.h
+index 825d4d779..ca7f46a9e 100644
+--- a/lib/include/vpinball/VPinballLib_C.h
++++ b/lib/include/vpinball/VPinballLib_C.h
+@@ -45,6 +45,9 @@ typedef enum {
+ typedef void (*VPinballEventCallback)(VPINBALL_EVENT, const char*);
+ typedef void (*VPinballRumbleCallback)(float lowFrequencySpeed, float highFrequencySpeed, unsigned int durationMs);
+ typedef void (*VPinballZipCallback)(int current, int total, const char* filename);
++// Frame delivered by VPinballCaptureFrame: tightly packed 8 bit sRGBA, top row first. Valid only during the callback,
++// which is called from a worker thread of VPX.
++typedef void (*VPinballFrameCallback)(const void* pRgba, unsigned int width, unsigned int height, void* pUserData);
+ 
+ // Functions
+ 
+@@ -87,6 +90,11 @@ VPINBALLAPI VPINBALL_STATUS VPinballExtractTableScript(const char* pPath);
+ VPINBALLAPI VPINBALL_STATUS VPinballPlay(const char* pPath);
+ VPINBALLAPI VPINBALL_STATUS VPinballStop();
+ 
++// Asks for the playfield window content to be read back (asynchronously, a few frames later) and delivered to the callback.
++// Meant for hosts that present the frames themselves. One request per frame is expected: the callback receives the most
++// recently registered request's frame.
++VPINBALLAPI VPINBALL_STATUS VPinballCaptureFrame(VPinballFrameCallback callback, void* pUserData);
++
+ // Zip
+ 
+ VPINBALLAPI VPINBALL_STATUS VPinballZipCreate(const char* pSourcePath, const char* pDestPath, VPinballZipCallback callback);
+diff --git a/lib/src/VPinballLib.cpp b/lib/src/VPinballLib.cpp
+index 743ad3423..63ea60b86 100644
+--- a/lib/src/VPinballLib.cpp
++++ b/lib/src/VPinballLib.cpp
+@@ -600,4 +600,21 @@ VPINBALL_STATUS VPinballLib::Stop()
+    return VPINBALL_STATUS_SUCCESS;
+ }
+ 
++VPINBALL_STATUS VPinballLib::CaptureFrame(VPinballFrameCallback callback, void* pUserData)
++{
++   if (callback == nullptr || g_pplayer == nullptr || g_pplayer->m_renderer == nullptr || g_pplayer->m_playfieldWnd == nullptr)
++      return VPINBALL_STATUS_FAILURE;
++
++   RenderDevice* const rd = g_pplayer->m_renderer->m_renderDevice;
++   {
++      std::lock_guard lock(rd->m_hostFrameSinkMutex);
++      rd->m_hostFrameSink = [callback, pUserData](const uint8_t* pRgba, uint32_t width, uint32_t height) { callback(pRgba, width, height, pUserData); };
++   }
++   // Screenshot requests are identified by their filename, so each request gets a unique one
++   static std::atomic<uint32_t> captureId { 0 };
++   const std::filesystem::path id = PathFromUTF8(string(RenderDevice::HOST_FRAME_CAPTURE_PREFIX) + std::to_string(captureId++));
++   rd->CaptureScreenshot({ g_pplayer->m_playfieldWnd }, {}, { id }, [](bool) { }, 1);
++   return VPINBALL_STATUS_SUCCESS;
++}
++
+ }
+diff --git a/lib/src/VPinballLib.h b/lib/src/VPinballLib.h
+index 9e20600b6..ac2cc9ba6 100644
+--- a/lib/src/VPinballLib.h
++++ b/lib/src/VPinballLib.h
+@@ -68,6 +68,7 @@ public:
+    VPINBALL_STATUS ExtractTableScript(const string& tablePath);
+    VPINBALL_STATUS Play(const string& tablePath);
+    VPINBALL_STATUS Stop();
++   VPINBALL_STATUS CaptureFrame(VPinballFrameCallback callback, void* pUserData);
+    void SetGameLoop(std::function<void()> gameLoop) { m_gameLoop = gameLoop; }
+ 
+    static void SetupStaticPlugins(MsgPI::MsgPluginManager& manager);
+diff --git a/lib/src/VPinballLib_C.cpp b/lib/src/VPinballLib_C.cpp
+index 392a8e41a..c0b4e4408 100644
+--- a/lib/src/VPinballLib_C.cpp
++++ b/lib/src/VPinballLib_C.cpp
+@@ -172,6 +172,11 @@ VPINBALLAPI VPINBALL_STATUS VPinballPlay(const char* pPath)
+    return VPinballLib::VPinballLib::Instance().Play(pPath ? string(pPath) : string());
+ }
+ 
++VPINBALLAPI VPINBALL_STATUS VPinballCaptureFrame(VPinballFrameCallback callback, void* pUserData)
++{
++   return VPinballLib::VPinballLib::Instance().CaptureFrame(callback, pUserData);
++}
++
+ VPINBALLAPI VPINBALL_STATUS VPinballStop()
+ {
+    return VPinballLib::VPinballLib::Instance().Stop();
+diff --git a/src/renderer/RenderDevice.cpp b/src/renderer/RenderDevice.cpp
+index 0f5dae7ab..789421b52 100644
+--- a/src/renderer/RenderDevice.cpp
++++ b/src/renderer/RenderDevice.cpp
+@@ -434,7 +434,16 @@ bool RenderDevice::ProcessScreenshotJob(const ScreenshotProcessJob& job) const
+       {
+          if (_yflip)
+             tex->FlipY();
+-         success = tex->Save(path);
++         if (PathToUTF8(path).rfind(HOST_FRAME_CAPTURE_PREFIX, 0) == 0)
++         {
++            // Capture requested by an embedding host (see VPinballCaptureFrame): hand over the 8 bit sRGBA pixels, nothing is written to disk
++            std::lock_guard sinkLock(m_hostFrameSinkMutex);
++            if (m_hostFrameSink)
++               m_hostFrameSink(static_cast<const uint8_t*>(tex->data()), _width, _height);
++            success = m_hostFrameSink != nullptr;
++         }
++         else
++            success = tex->Save(path);
+       }
+    }
+    return success;
+diff --git a/src/renderer/RenderDevice.h b/src/renderer/RenderDevice.h
+index 3f32ae0dd..6c4deace5 100644
+--- a/src/renderer/RenderDevice.h
++++ b/src/renderer/RenderDevice.h
+@@ -291,6 +291,13 @@ public:
+ 
+    int m_singleLayerRendering = -1; // if positive, newly created passes will only render to the corresponding layer of their stereo render target
+ 
++   // Embedding hosts (Libretro core): screenshot requests whose filename starts with HOST_FRAME_CAPTURE_PREFIX are delivered
++   // as 8 bit sRGBA pixels to m_hostFrameSink instead of being saved. The sink is called from the screenshot worker pool.
++   static constexpr const char* HOST_FRAME_CAPTURE_PREFIX = "vpx-host-frame-";
++   std::function<void(const uint8_t* rgba, uint32_t width, uint32_t height)> m_hostFrameSink;
++   mutable std::mutex m_hostFrameSinkMutex;
++
++
+ private:
+    const bool m_isAnaglyph;
+    const bool m_isVR;
