@@ -1,0 +1,139 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 4e44a54..5266e16 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -87,6 +87,7 @@ project(vpinball VERSION "${VERSION_MAJOR}.${VERSION_MINOR}.${VERSION_REV}")
+ message(STATUS "VPX build: RENDERER=${RENDERER} PLATFORM=${PLATFORM} ARCH=${ARCH}")
+ 
+ option(BUILD_APP "Build the application; the plugins are always built" ON)
++option(BUILD_LIBVPINBALL "Build libvpinball as a shared library instead of the standalone player (linux only, for embedding hosts such as a Libretro core)" OFF)
+ message(STATUS "BUILD_APP: ${BUILD_APP}")
+ 
+ option(POST_BUILD_COPY_EXT_LIBS "Copy external libraries to build directory" ON)
+@@ -200,6 +201,9 @@ elseif(PLATFORM STREQUAL "macos")
+       add_link_options(-fsanitize=undefined)
+    endif()
+ elseif(PLATFORM STREQUAL "linux")
++   if(BUILD_LIBVPINBALL)
++      add_compile_options(-fPIC)
++   endif()
+    set(CMAKE_INSTALL_RPATH "$ORIGIN")
+    set(CMAKE_BUILD_WITH_INSTALL_RPATH TRUE)
+ elseif(PLATFORM STREQUAL "ios" OR PLATFORM STREQUAL "ios-simulator" OR PLATFORM STREQUAL "android")
+@@ -266,7 +270,7 @@ if(BUILD_APP)
+    include("${CMAKE_SOURCE_DIR}/make/CMakeLists_sources.txt")
+    include("${CMAKE_SOURCE_DIR}/make/CMakeLists_shaders.txt")
+    include("${CMAKE_SOURCE_DIR}/make/CMakeLists_app.txt")
+-   if(NOT (PLATFORM STREQUAL "ios" OR PLATFORM STREQUAL "ios-simulator" OR PLATFORM STREQUAL "android" OR PLATFORM STREQUAL "wasm" OR BUILD_STANDALONE))
++   if(NOT (BUILD_LIBVPINBALL OR PLATFORM STREQUAL "ios" OR PLATFORM STREQUAL "ios-simulator" OR PLATFORM STREQUAL "android" OR PLATFORM STREQUAL "wasm" OR BUILD_STANDALONE))
+       include("${CMAKE_SOURCE_DIR}/make/CMakeLists_test.txt")
+    endif()
+ endif()
+diff --git a/lib/src/VPinballLib_C.cpp b/lib/src/VPinballLib_C.cpp
+index 81d71d4..cf31532 100644
+--- a/lib/src/VPinballLib_C.cpp
++++ b/lib/src/VPinballLib_C.cpp
+@@ -2,14 +2,17 @@
+ 
+ #include <core/stdafx.h>
+ 
++#ifndef VPX_LIB_NO_SDL_MAIN
+ #define SDL_MAIN_USE_CALLBACKS
+ #include <SDL3/SDL_main.h>
++#endif
+ #include <SDL3/SDL.h>
+ 
+ #include "../include/vpinball/VPinballLib_C.h"
+ #include "VPinballLib.h"
+ #include "ZipUtils.h"
+ 
++#ifndef VPX_LIB_NO_SDL_MAIN
+ SDL_AppResult SDL_AppInit(void **appstate, int argc, char **argv)
+ {
+    return VPinballLib::VPinballLib::Instance().AppInit(argc, argv) ? SDL_APP_CONTINUE : SDL_APP_FAILURE;
+@@ -30,6 +33,7 @@ SDL_AppResult SDL_AppEvent(void *appstate, SDL_Event *event)
+ void SDL_AppQuit(void *appstate, SDL_AppResult result)
+ {
+ }
++#endif
+ 
+ VPINBALLAPI const char* VPinballGetVersionStringFull()
+ {
+diff --git a/make/CMakeLists_app.txt b/make/CMakeLists_app.txt
+index 82af97d..b1de696 100644
+--- a/make/CMakeLists_app.txt
++++ b/make/CMakeLists_app.txt
+@@ -662,7 +662,7 @@ elseif(PLATFORM STREQUAL "macos")
+ 
+ # Linux build (BGFX / GL)
+ 
+-elseif(PLATFORM STREQUAL "linux")
++elseif(PLATFORM STREQUAL "linux" AND NOT BUILD_LIBVPINBALL)
+    if(RENDERER STREQUAL "GL")
+       add_library(glad
+          $<IF:$<STREQUAL:${ARCH},x64>,third-party/include/glad/src/gl.c,third-party/include/glad/src/gles2.c>
+@@ -834,7 +834,7 @@ elseif(PLATFORM STREQUAL "linux")
+ 
+ # iOS and Android libvpinball build
+ 
+-elseif(PLATFORM STREQUAL "ios" OR PLATFORM STREQUAL "ios-simulator" OR PLATFORM STREQUAL "android")
++elseif(PLATFORM STREQUAL "ios" OR PLATFORM STREQUAL "ios-simulator" OR PLATFORM STREQUAL "android" OR (PLATFORM STREQUAL "linux" AND BUILD_LIBVPINBALL))
+ 
+    set(VPINBALL_SOURCES ${VPX_LIB_SOURCES})
+ 
+@@ -866,6 +866,7 @@ elseif(PLATFORM STREQUAL "ios" OR PLATFORM STREQUAL "ios-simulator" OR PLATFORM
+ 
+    target_compile_definitions(vpinball PRIVATE
+       __LIBVPINBALL__
++      $<$<BOOL:${BUILD_LIBVPINBALL}>:VPX_LIB_NO_SDL_MAIN>
+       __STANDALONE__
+ 
+       __LIBWINEVBS__
+@@ -906,8 +907,8 @@ elseif(PLATFORM STREQUAL "ios" OR PLATFORM STREQUAL "ios-simulator" OR PLATFORM
+    target_link_libraries(vpinball PUBLIC
+       bgfx
+       bimg_encode
+-      bimg
+-      bx
++      $<$<NOT:$<STREQUAL:${PLATFORM},linux>>:bimg>
++      $<$<NOT:$<STREQUAL:${PLATFORM},linux>>:bx>
+       SDL3
+       SDL3_image
+       SDL3_ttf
+@@ -988,6 +989,11 @@ elseif(PLATFORM STREQUAL "ios" OR PLATFORM STREQUAL "ios-simulator" OR PLATFORM
+          "-framework UIKit"
+          "-framework CoreBluetooth"
+       )
++   elseif(PLATFORM STREQUAL "linux")
++      target_link_libraries(vpinball PUBLIC
++         dl
++         pthread
++      )
+    elseif(PLATFORM STREQUAL "android")
+       target_link_libraries(vpinball PUBLIC
+          android
+diff --git a/make/CMakeLists_plugins.txt b/make/CMakeLists_plugins.txt
+index 3a387da..2488db9 100644
+--- a/make/CMakeLists_plugins.txt
++++ b/make/CMakeLists_plugins.txt
+@@ -5,7 +5,7 @@
+ set(BUILD_SHARED ON)
+ set(BUILD_STATIC OFF)
+ 
+-if(PLATFORM STREQUAL "ios" OR PLATFORM STREQUAL "ios-simulator" OR PLATFORM STREQUAL "tvos" OR PLATFORM STREQUAL "android" OR PLATFORM STREQUAL "wasm")
++if(BUILD_LIBVPINBALL OR PLATFORM STREQUAL "ios" OR PLATFORM STREQUAL "ios-simulator" OR PLATFORM STREQUAL "tvos" OR PLATFORM STREQUAL "android" OR PLATFORM STREQUAL "wasm")
+    set(BUILD_SHARED OFF)
+    set(BUILD_STATIC ON)
+ endif()
+diff --git a/platforms/linux-x64/external.sh b/platforms/linux-x64/external.sh
+index d95a16e..39feb5d 100755
+--- a/platforms/linux-x64/external.sh
++++ b/platforms/linux-x64/external.sh
+@@ -726,6 +726,7 @@ if [ "${LIBMYSOFA_EXPECTED_SHA}" != "${LIBMYSOFA_FOUND_SHA}" ]; then
+       -DBUILD_STATIC_LIBS=ON \
+       -DBUILD_TESTS=OFF \
+       -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
++      -DCMAKE_C_FLAGS=-fPIC \
+       -DCMAKE_BUILD_TYPE=${BUILD_TYPE} \
+       -DZLIB_INCLUDE_DIR="$PWD/../../zlib/zlib" \
+       -DZLIB_LIBRARY="$PWD/../../zlib/zlib/build/libz.a" \
