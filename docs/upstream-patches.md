@@ -35,6 +35,17 @@ settings (windowed, configured size) instead of borderless fullscreen and the to
 The host configures VPX through the ini API before `VPinballPlay`: `Player/PlayfieldFullScreen=0`, `PlayfieldWidth`, `PlayfieldHeight`,
 `StartupWizardVersion=1` (no first-run wizard), `NumberOfTimesToShowTouchMessage=0` (no touch hint). Verified: clean 540x960 frames.
 
+### 0006-add-vpx-app-path-hint.patch
+`SDL_SetHint("VPX_APP_PATH", dir)` overrides the application path (normally the executable's directory) where VPX looks for
+`assets/`, `scripts/` and `docs/`. Needed when the host is not the VPX executable.
+
+## Core status (src/libretro.cpp)
+The core dlopens `<core dir>/vpinball/libvpinball.so` (`tools/stage-package.sh` builds that layout), uses `RTLD_DEEPBIND`
+(RetroArch links SDL2, whose `SDL_*` symbols would otherwise capture libvpinball's SDL3 calls), puts VPX preferences under the
+frontend save directory (`XDG_DATA_HOME`), and shows the playfield frames read back with `VPinballCaptureFrame`.
+Verified with RetroArch (null drivers, SDL on Wayland): table starts, frames arrive (`docs/retroarch-frame.png`), clean unload, exit code 0.
+NOT done yet: input injection, audio, reload in the same process, core options, release packaging.
+
 ## Planned (from the Milestone 0 analysis):
 1. Desktop build of libvpinball without SDL main callbacks / forced mobile mode.
 2. (done in 0002) C API single-step iteration. Still open: headless/offscreen init.

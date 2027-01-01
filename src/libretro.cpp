@@ -1,25 +1,152 @@
 // license:GPLv3+
-// vpinball-libretro: Milestone 1 skeleton. VPX is not linked yet; the core
-// loads, reports metadata and renders a placeholder frame so the Libretro
-// lifecycle can be exercised in RetroArch/RetroXR before the engine lands.
+// vpinball-libretro: Libretro core hosting Visual Pinball X (libvpinball).
+//
+// VPX is loaded at runtime from <core dir>/vpinball/ (libvpinball.so, its runtime libraries, assets/, scripts/, docs/).
+// The core owns no VPX code: it drives libvpinball through its C API (see patches/ for the upstream changes it relies on).
+// Current rendering path: VPX renders into a hidden window and the playfield is read back to CPU memory
+// (VPinballCaptureFrame), which is the portable baseline for standard frontends.
 #include "libretro.h"
+
+#include <dlfcn.h>
+#include <unistd.h>
+
+#include <atomic>
+#include <chrono>
+#include <cstdarg>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <mutex>
+#include <string>
+#include <thread>
 #include <vector>
 
 #ifndef VPX_REVISION
 #define VPX_REVISION "unknown"
 #endif
 
-static retro_environment_t env_cb;
-static retro_video_refresh_t video_cb;
-static retro_audio_sample_batch_t audio_batch_cb;
-static retro_input_poll_t input_poll_cb;
-static retro_input_state_t input_state_cb;
-static retro_log_printf_t log_cb;
+namespace {
 
-static const unsigned W = 540, H = 960; // portrait playfield
-static std::vector<uint32_t> fb;
+// ---- libvpinball C API (subset, mirrors lib/include/vpinball/VPinballLib_C.h) ----
+enum { EV_INIT_COMPLETE, EV_EXTRACT_SCRIPT, EV_LOADING, EV_PLAYER_READY, EV_PLAYER_CLOSED, EV_PLAYER_FAILED, EV_WEB_SERVER, EV_COMMAND };
+typedef void (*EventCb)(int, const char *);
+typedef void (*RumbleCb)(float, float, unsigned int);
+typedef void (*FrameCb)(const void *, unsigned int, unsigned int, void *);
+
+struct Engine {
+  void *handle = nullptr;
+  int (*appInit)() = nullptr;
+  void (*appIterate)() = nullptr;
+  void (*init)(EventCb, RumbleCb) = nullptr;
+  void (*setHint)(const char *, const char *) = nullptr;
+  void (*saveInt)(const char *, const char *, int) = nullptr;
+  int (*play)(const char *) = nullptr;
+  int (*stop)() = nullptr;
+  int (*captureFrame)(FrameCb, void *) = nullptr;
+  bool initialized = false; // VPinballInit may only run once per process
+} engine;
+
+retro_environment_t env_cb;
+retro_video_refresh_t video_cb;
+retro_audio_sample_batch_t audio_batch_cb;
+retro_input_poll_t input_poll_cb;
+retro_input_state_t input_state_cb;
+retro_log_printf_t log_cb;
+
+constexpr unsigned VIEW_W = 540, VIEW_H = 960;
+
+std::atomic<bool> player_ready{false}, player_failed{false}, player_closed{false};
+std::atomic<bool> capture_pending{false};
+std::atomic<unsigned> frames_requested{0}, frames_received{0}, request_failures{0};
+std::mutex frame_mutex;
+std::vector<uint32_t> frame_xrgb; // latest frame, XRGB8888
+unsigned frame_w = 0, frame_h = 0;
+bool frame_fresh = false;
+bool game_loaded = false;
+
+void logf(retro_log_level level, const char *fmt, ...) {
+  char buf[1024];
+  va_list ap;
+  va_start(ap, fmt);
+  vsnprintf(buf, sizeof(buf), fmt, ap);
+  va_end(ap);
+  if (log_cb)
+    log_cb(level, "[vpinball] %s\n", buf);
+  else
+    fprintf(stderr, "[vpinball] %s\n", buf);
+}
+
+std::filesystem::path core_dir() {
+  Dl_info info;
+  if (dladdr(reinterpret_cast<void *>(&core_dir), &info) && info.dli_fname)
+    return std::filesystem::path(info.dli_fname).parent_path();
+  return std::filesystem::current_path();
+}
+
+void on_event(int ev, const char *) {
+  switch (ev) {
+  case EV_PLAYER_READY: player_ready = true; break;
+  case EV_PLAYER_FAILED: player_failed = true; break;
+  case EV_PLAYER_CLOSED: player_closed = true; break;
+  default: break;
+  }
+}
+void on_rumble(float, float, unsigned int) {}
+
+// Called from a VPX worker thread
+void on_frame(const void *rgba, unsigned w, unsigned h, void *) {
+  {
+    std::lock_guard<std::mutex> lock(frame_mutex);
+    frame_xrgb.resize(size_t(w) * h);
+    const uint8_t *p = static_cast<const uint8_t *>(rgba);
+    for (size_t i = 0, n = size_t(w) * h; i < n; ++i, p += 4)
+      frame_xrgb[i] = (uint32_t(p[0]) << 16) | (uint32_t(p[1]) << 8) | uint32_t(p[2]);
+    frame_w = w;
+    frame_h = h;
+    frame_fresh = true;
+  }
+  ++frames_received;
+  capture_pending = false;
+}
+
+template <typename T> bool sym(T &dst, const char *name) {
+  dst = reinterpret_cast<T>(dlsym(engine.handle, name));
+  if (!dst) logf(RETRO_LOG_ERROR, "missing symbol %s in libvpinball", name);
+  return dst != nullptr;
+}
+
+bool load_engine(const std::filesystem::path &dir) {
+  if (engine.handle) return true;
+  const auto lib = dir / "libvpinball.so";
+  // RTLD_DEEPBIND: the frontend may already have its own SDL (RetroArch links SDL2) whose SDL_* symbols would otherwise
+  // capture the calls of libvpinball, which is built against the SDL3 shipped next to it
+  engine.handle = dlopen(lib.c_str(), RTLD_NOW | RTLD_LOCAL | RTLD_DEEPBIND);
+  if (!engine.handle) {
+    logf(RETRO_LOG_ERROR, "cannot load %s: %s", lib.c_str(), dlerror());
+    return false;
+  }
+  if (!(sym(engine.appInit, "VPinballAppInit") && sym(engine.appIterate, "VPinballAppIterate") && sym(engine.init, "VPinballInit") &&
+        sym(engine.setHint, "VPinballSetHint") && sym(engine.saveInt, "VPinballSaveValueInt") && sym(engine.play, "VPinballPlay") &&
+        sym(engine.stop, "VPinballStop") && sym(engine.captureFrame, "VPinballCaptureFrame"))) {
+    dlclose(engine.handle);
+    engine = Engine{};
+    return false;
+  }
+  return true;
+}
+
+bool wait_for(std::atomic<bool> &flag, double seconds) {
+  const auto end = std::chrono::steady_clock::now() + std::chrono::duration<double>(seconds);
+  while (!flag && !player_failed && std::chrono::steady_clock::now() < end) {
+    engine.appIterate();
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+  return flag;
+}
+
+} // namespace
 
 extern "C" {
 RETRO_API void retro_set_environment(retro_environment_t cb) {
@@ -35,20 +162,20 @@ RETRO_API void retro_set_audio_sample_batch(retro_audio_sample_batch_t cb) { aud
 RETRO_API void retro_set_input_poll(retro_input_poll_t cb) { input_poll_cb = cb; }
 RETRO_API void retro_set_input_state(retro_input_state_t cb) { input_state_cb = cb; }
 RETRO_API unsigned retro_api_version(void) { return RETRO_API_VERSION; }
-RETRO_API void retro_init(void) { fb.assign(W * H, 0); }
-RETRO_API void retro_deinit(void) { fb.clear(); fb.shrink_to_fit(); }
+RETRO_API void retro_init(void) {}
+RETRO_API void retro_deinit(void) {}
 
 RETRO_API void retro_get_system_info(retro_system_info *i) {
   std::memset(i, 0, sizeof(*i));
   i->library_name = "Visual Pinball X";
-  i->library_version = "0.0.1 (vpx " VPX_REVISION ")";
+  i->library_version = "0.0.2 (vpx " VPX_REVISION ")";
   i->valid_extensions = "vpx";
   i->need_fullpath = true; // tables come with side files
   i->block_extract = true;
 }
 RETRO_API void retro_get_system_av_info(retro_system_av_info *a) {
   std::memset(a, 0, sizeof(*a));
-  a->geometry = {W, H, W, H, (float)W / H};
+  a->geometry = {VIEW_W, VIEW_H, VIEW_W, VIEW_H, (float)VIEW_W / VIEW_H};
   a->timing = {60.0, 48000.0};
 }
 RETRO_API void retro_set_controller_port_device(unsigned, unsigned) {}
@@ -58,33 +185,121 @@ RETRO_API bool retro_load_game(const retro_game_info *g) {
   if (!g || !g->path) return false;
   retro_pixel_format f = RETRO_PIXEL_FORMAT_XRGB8888;
   if (!env_cb(RETRO_ENVIRONMENT_SET_PIXEL_FORMAT, &f)) return false;
+
   static const retro_input_descriptor desc[] = {
-    {0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L, "Left flipper"},
-    {0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R, "Right flipper"},
-    {0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L2, "Left magna-save"},
-    {0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R2, "Right magna-save"},
-    {0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_START, "Start"},
-    {0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_SELECT, "Coin"},
-    {0, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_RIGHT, RETRO_DEVICE_ID_ANALOG_Y, "Plunger"},
-    {0, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_X, "Nudge X"},
-    {0, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_Y, "Nudge Y"},
-    {0, 0, 0, 0, nullptr}};
+      {0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L, "Left flipper"},
+      {0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R, "Right flipper"},
+      {0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L2, "Left magna-save"},
+      {0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R2, "Right magna-save"},
+      {0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_START, "Start"},
+      {0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_SELECT, "Coin"},
+      {0, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_RIGHT, RETRO_DEVICE_ID_ANALOG_Y, "Plunger"},
+      {0, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_X, "Nudge X"},
+      {0, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_Y, "Nudge Y"},
+      {0, 0, 0, 0, nullptr}};
   env_cb(RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS, (void *)desc);
-  if (log_cb) log_cb(RETRO_LOG_WARN, "[vpinball] engine not linked yet: placeholder for %s\n", g->path);
+
+  // Where the engine lives: <core dir>/vpinball, or VPX_LIBRETRO_ENGINE_DIR (development)
+  std::filesystem::path engine_dir = core_dir() / "vpinball";
+  if (const char *e = getenv("VPX_LIBRETRO_ENGINE_DIR")) engine_dir = e;
+
+  // Preferences (ini, nvram, ...) go under the frontend's save directory, not the user's data home
+  const char *save_dir = nullptr;
+  if (env_cb(RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY, &save_dir) && save_dir && *save_dir) setenv("XDG_DATA_HOME", save_dir, 1);
+  if (!getenv("SDL_AUDIODRIVER")) setenv("SDL_AUDIODRIVER", "dummy", 0); // audio output is not wired to Libretro yet
+
+  if (!load_engine(engine_dir)) return false;
+
+  player_ready = player_failed = player_closed = false;
+  capture_pending = false;
+  frame_fresh = false;
+  frame_xrgb.clear();
+
+  engine.setHint("VPX_HIDE_WINDOWS", "1");
+  engine.setHint("VPX_APP_PATH", engine_dir.c_str());
+  if (!engine.initialized) {
+    if (engine.appInit() != 0) { // VPINBALL_STATUS_SUCCESS == 0
+      logf(RETRO_LOG_ERROR, "VPinballAppInit failed (no usable video device?)");
+      return false;
+    }
+    engine.init(on_event, on_rumble);
+    engine.initialized = true;
+  }
+  // Output is presented by the frontend: fixed windowed size, no first-run wizard or touch hints in the frames
+  engine.saveInt("Player", "StartupWizardVersion", 1);
+  engine.saveInt("Player", "NumberOfTimesToShowTouchMessage", 0);
+  engine.saveInt("Player", "PlayfieldFullScreen", 0);
+  engine.saveInt("Player", "PlayfieldWidth", VIEW_W);
+  engine.saveInt("Player", "PlayfieldHeight", VIEW_H);
+
+  if (engine.play(g->path) != 0) {
+    logf(RETRO_LOG_ERROR, "VPinballPlay refused %s", g->path);
+    return false;
+  }
+  if (!wait_for(player_ready, 180.0)) {
+    logf(RETRO_LOG_ERROR, "table did not start: %s", g->path);
+    if (!player_failed) engine.stop();
+    for (int i = 0; i < 200 && !player_closed; ++i) {
+      engine.appIterate();
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    return false;
+  }
+  logf(RETRO_LOG_INFO, "table started: %s", g->path);
+  game_loaded = true;
   return true;
 }
 RETRO_API bool retro_load_game_special(unsigned, const retro_game_info *, size_t) { return false; }
-RETRO_API void retro_unload_game(void) {}
+
+RETRO_API void retro_unload_game(void) {
+  if (!game_loaded) return;
+  game_loaded = false;
+  logf(RETRO_LOG_INFO, "frame captures: %u requested, %u received, %u refused", frames_requested.load(), frames_received.load(), request_failures.load());
+  if (const char *dump = getenv("VPX_LIBRETRO_DUMP_FRAME")) { // diagnostics: write the last presented frame as PPM
+    std::lock_guard<std::mutex> lock(frame_mutex);
+    if (FILE *fp = fopen(dump, "wb"); fp && !frame_xrgb.empty()) {
+      fprintf(fp, "P6\n%u %u\n255\n", frame_w, frame_h);
+      for (uint32_t px : frame_xrgb) {
+        const uint8_t rgb[3] = {uint8_t(px >> 16), uint8_t(px >> 8), uint8_t(px)};
+        fwrite(rgb, 1, 3, fp);
+      }
+      fclose(fp);
+    }
+  }
+  engine.stop();
+  // Wait until the player is gone and no readback callback can still run
+  for (int i = 0; i < 1000 && (!player_closed || capture_pending); ++i) {
+    engine.appIterate();
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    if (player_closed && i > 200) break;
+  }
+  // libvpinball stays loaded on purpose: SDL, BGFX and VPX keep process-wide state that cannot be torn down; a later
+  // load_game only needs VPinballPlay again.
+}
 RETRO_API unsigned retro_get_region(void) { return RETRO_REGION_NTSC; }
 
 RETRO_API void retro_run(void) {
   input_poll_cb();
-  bool l = input_state_cb(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L);
-  bool r = input_state_cb(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R);
-  for (unsigned y = 0; y < H; ++y)
-    for (unsigned x = 0; x < W; ++x)
-      fb[y * W + x] = (y > H * 7 / 8 && ((x < W / 2 && l) || (x >= W / 2 && r))) ? 0xffcc00u : 0x102040u;
-  video_cb(fb.data(), W, H, W * sizeof(uint32_t));
+  engine.appIterate();
+
+  if (!capture_pending.exchange(true)) {
+    if (engine.captureFrame(on_frame, nullptr) != 0) {
+      ++request_failures;
+      capture_pending = false;
+    } else
+      ++frames_requested;
+  }
+
+  bool presented = false;
+  {
+    std::lock_guard<std::mutex> lock(frame_mutex);
+    if (frame_fresh) {
+      video_cb(frame_xrgb.data(), frame_w, frame_h, frame_w * sizeof(uint32_t));
+      frame_fresh = false;
+      presented = true;
+    }
+  }
+  if (!presented) video_cb(nullptr, VIEW_W, VIEW_H, 0); // duplicate the previous frame
   static int16_t silence[800 * 2];
   audio_batch_cb(silence, 800);
 }

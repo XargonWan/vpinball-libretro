@@ -1,0 +1,14 @@
+diff --git a/src/core/FileLocator.cpp b/src/core/FileLocator.cpp
+index 745c33c79..003c9bf0d 100644
+--- a/src/core/FileLocator.cpp
++++ b/src/core/FileLocator.cpp
+@@ -35,6 +35,9 @@ std::filesystem::path FileLocator::EvaluateAppPath()
+ #else
+    appPath = SDL_GetBasePath();
+ #endif
++   // An embedding host (e.g. a Libretro core) is not the VPX executable: it tells where the VPX assets, scripts and docs live
++   if (const char* hostAppPath = SDL_GetHint("VPX_APP_PATH"); hostAppPath != nullptr && hostAppPath[0] != '\0')
++      appPath = std::filesystem::path(hostAppPath) / ""sv;
+    return appPath;
+ }
+ 
