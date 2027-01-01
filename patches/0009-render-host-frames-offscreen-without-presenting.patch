@@ -1,0 +1,60 @@
+diff --git a/lib/src/VPinballLib.cpp b/lib/src/VPinballLib.cpp
+index 046871559..feb6b780f 100644
+--- a/lib/src/VPinballLib.cpp
++++ b/lib/src/VPinballLib.cpp
+@@ -606,6 +606,11 @@ VPINBALL_STATUS VPinballLib::CaptureFrame(VPinballFrameCallback callback, void*
+       return VPINBALL_STATUS_FAILURE;
+ 
+    RenderDevice* const rd = g_pplayer->m_renderer->m_renderDevice;
++   // Render the playfield to an offscreen target (the window is not used for output): no dependency on the display server's
++   // presentation pacing, and plain 8 bit sRGB pixels for the host
++   RenderTarget* captureTarget = g_pplayer->m_renderer->GetCapturePlayfieldTarget();
++   if (captureTarget == nullptr)
++      captureTarget = g_pplayer->m_renderer->EnableCapturePlayfieldOutput(0, 0, 0);
+    {
+       std::lock_guard lock(rd->m_hostFrameSinkMutex);
+       rd->m_hostFrameSink = [callback, pUserData](const uint8_t* pRgba, uint32_t width, uint32_t height) { callback(pRgba, width, height, pUserData); };
+@@ -613,7 +618,7 @@ VPINBALL_STATUS VPinballLib::CaptureFrame(VPinballFrameCallback callback, void*
+    // Screenshot requests are identified by their filename, so each request gets a unique one
+    static std::atomic<uint32_t> captureId { 0 };
+    const std::filesystem::path id = PathFromUTF8(string(RenderDevice::HOST_FRAME_CAPTURE_PREFIX) + std::to_string(captureId++));
+-   rd->CaptureScreenshot({ g_pplayer->m_playfieldWnd }, {}, { id }, [](bool) { }, 1);
++   rd->CaptureScreenshot({ nullptr }, { captureTarget }, { id }, [](bool) { }, 1);
+    return VPINBALL_STATUS_SUCCESS;
+ }
+ 
+diff --git a/src/renderer/RenderDevice.cpp b/src/renderer/RenderDevice.cpp
+index 789421b52..1f1811a33 100644
+--- a/src/renderer/RenderDevice.cpp
++++ b/src/renderer/RenderDevice.cpp
+@@ -1256,13 +1256,19 @@ void RenderDevice::BGFXDesktopRenderLoop(const bgfx::Init& init)
+       }
+ #endif
+ 
+-      if (m_frameNoPresent)
++      // An embedding host that presents the frames itself (VPX_NO_PRESENT hint, see VPinballCaptureFrame) never presents to the window: this avoids
++      // being throttled by the display server (hidden windows get no frame callbacks, and a blocked present stalls the renderer to a few FPS)
++      if (m_frameNoPresent || SDL_GetHintBoolean("VPX_NO_PRESENT", false))
+       {
+          std::lock_guard lock(m_frameMutex);
+          SubmitRenderFrame();
+          m_frameNoPresent = false;
+          m_framePending = false;
+          SubmitAndFlipFrame(false);
++         // Captures are serviced here too, otherwise a host that never presents would never get its frames
++         ProcessScreenshotRequests();
++         ProcessRenderTargetScreenshots();
++         ProcessScreenshotCompletions();
+          continue;
+       }
+ 
+@@ -3302,7 +3308,8 @@ void RenderDevice::SubmitAndFlipFrame(bool present)
+    const uint32_t frameIdx = bgfx::frame(present ? BGFX_FRAME_NONE : BGFX_FRAME_FLUSH);
+    InvalidateUniformCache();
+    m_texMan.OnFrameStats(bgfx::getStats());
+-   if (present)
++   // Render target readbacks complete relative to this index: a host that never presents (VPX_NO_PRESENT) still needs it to advance
++   if (present || SDL_GetHintBoolean("VPX_NO_PRESENT", false))
+       m_lastPresentFrameIdx = frameIdx;
+    ResetActiveView();
+ }

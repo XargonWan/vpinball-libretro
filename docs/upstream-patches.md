@@ -55,11 +55,20 @@ the silent `dummy` SDL driver. Verified with `VPX_TEST_AUDIO=1 tools/libvpinball
 NOT verified: non-silent audio. The available test tables (the VPX default table, the calibration tables) contain no sounds, so
 the peak is 0; it needs a table with sound assets (none is redistributable in this repo).
 
+### 0009-render-host-frames-offscreen-without-presenting.patch
+Measured problem (`tools/libvpinball_capture_latency.py`): with VPX's window-backbuffer readback and a hidden Wayland window the renderer is
+throttled by the compositor (no frame callbacks): 3 fps, ~310 ms per capture. The same test with a visible window gives 60 fps / 32 ms.
+Fix: `VPinballCaptureFrame` renders the playfield to VPX's existing offscreen capture target (`EnableCapturePlayfieldOutput`, plain RGBA8)
+and reads that target back, and the hint `VPX_NO_PRESENT=1` makes the desktop render loop submit frames without presenting to the window
+(and service screenshot/readback requests itself, advancing `m_lastPresentFrameIdx`). Result: ~11 ms per capture, hundreds of captures per second.
+Verified with the smoke test (input + audio path + clean 540x960 frame, checked by eye) and 3 load/run/unload cycles in one process
+(`tools/libretro_host_test.cpp`: 0.9 s load, 170-245 real frames per 1500 runs of 2 ms, no crash, RESULT PASS).
+
 ## Core status (src/libretro.cpp)
 The core dlopens `<core dir>/vpinball/libvpinball.so` (`tools/stage-package.sh` builds that layout), uses `RTLD_DEEPBIND`
 (RetroArch links SDL2, whose `SDL_*` symbols would otherwise capture libvpinball's SDL3 calls), puts VPX preferences under the
 frontend save directory (`XDG_DATA_HOME`), and shows the playfield frames read back with `VPinballCaptureFrame`.
-Verified with RetroArch (null drivers, SDL on Wayland): table starts, frames arrive (`docs/retroarch-frame.png`), clean unload, exit code 0.
+Reload in the same process verified with `tools/libretro_host_test.cpp` (3 cycles). Verified with RetroArch (null drivers, SDL on Wayland): table starts, frames arrive (`docs/retroarch-frame.png`), clean unload, exit code 0.
 Input: the core maps the pad to those keys (`push_input`); that mapping is not exercised by an automated test yet (RetroArch null input). Audio: the core queues each source's mix and sums them per `retro_run`, reporting the device rate (44100 Hz) to the frontend. NOT done yet: reload in the same process, core options, release packaging.
 
 ## Planned (from the Milestone 0 analysis):

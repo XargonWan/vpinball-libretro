@@ -66,6 +66,7 @@ lib.VPinballCaptureFrame.restype = ctypes.c_int
 
 if os.environ.get("VPX_HIDE_WINDOWS"):
     lib.VPinballSetHint(b"VPX_HIDE_WINDOWS", b"1")
+    lib.VPinballSetHint(b"VPX_NO_PRESENT", b"1")
 if os.environ.get("VPX_TEST_AUDIO"):
     lib.VPinballSetAudioCallback(on_audio, None)
 print("AppInit ->", lib.VPinballAppInit(), flush=True)

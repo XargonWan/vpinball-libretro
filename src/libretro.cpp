@@ -330,6 +330,7 @@ RETRO_API bool retro_load_game(const retro_game_info *g) {
   }
   engine.setAudioCallback(on_audio, nullptr);
   engine.setHint("VPX_HIDE_WINDOWS", "1");
+  engine.setHint("VPX_NO_PRESENT", "1"); // frames are rendered offscreen and read back: nothing is presented to a window
   engine.setHint("VPX_APP_PATH", engine_dir.c_str());
   if (!engine.initialized) {
     if (engine.appInit() != 0) { // VPINBALL_STATUS_SUCCESS == 0
