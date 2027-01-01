@@ -28,6 +28,8 @@ lib.VPinballAppInit.restype = ctypes.c_int
 lib.VPinballPlay.restype = ctypes.c_int
 lib.VPinballStop.restype = ctypes.c_int
 
+if os.environ.get("VPX_HIDE_WINDOWS"):
+    lib.VPinballSetHint(b"VPX_HIDE_WINDOWS", b"1")
 print("AppInit ->", lib.VPinballAppInit(), flush=True)
 lib.VPinballInit(on_event, on_rumble)
 print("Play ->", lib.VPinballPlay(table.encode()), flush=True)

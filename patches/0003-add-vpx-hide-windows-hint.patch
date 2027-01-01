@@ -1,0 +1,15 @@
+diff --git a/src/renderer/Window.cpp b/src/renderer/Window.cpp
+index f11021a..0a64172 100644
+--- a/src/renderer/Window.cpp
++++ b/src/renderer/Window.cpp
+@@ -621,6 +621,10 @@ void Window::Show(const bool show)
+ {
+    if (m_isVR)
+       return;
++   // An embedding host (e.g. a Libretro core) presents the rendered frames itself: it can ask for windows
++   // to stay hidden with SDL_SetHint("VPX_HIDE_WINDOWS", "1") (see VPinballSetHint)
++   if (show && SDL_GetHintBoolean("VPX_HIDE_WINDOWS", false))
++      return;
+    if (!show && g_isMobile && g_isIOS)
+       return; // The iOS window is owned and shown by the host application
+    if (show)

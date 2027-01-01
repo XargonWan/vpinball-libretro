@@ -18,6 +18,11 @@ AppIterate pumps SDL (runs main-thread callbacks queued by table load) then step
 - Findings: a real display is still required (SDL `offscreen` driver and no display both fail: BGFX init / no video device),
   and assets/fonts are looked up next to the host executable (no configurable root yet). Both feed patches 3 and 7.
 
+### 0003-add-vpx-hide-windows-hint.patch
+`SDL_SetHint("VPX_HIDE_WINDOWS","1")` (via `VPinballSetHint`) makes `Window::Show(true)` a no-op, so an embedding host does not get
+VPX windows on the user's desktop. Verified: 600 game-loop iterations with hidden Wayland windows, no stall, clean stop (smoke test
+with `VPX_HIDE_WINDOWS=1`). NOT verified yet: that frames are actually rendered while hidden, and how to read them (patch 4).
+
 ## Planned (from the Milestone 0 analysis):
 1. Desktop build of libvpinball without SDL main callbacks / forced mobile mode.
 2. (done in 0002) C API single-step iteration. Still open: headless/offscreen init.
