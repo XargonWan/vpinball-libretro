@@ -1,0 +1,34 @@
+diff --git a/make/CMakeLists_app.txt b/make/CMakeLists_app.txt
+index b1de69656..4e922dffd 100644
+--- a/make/CMakeLists_app.txt
++++ b/make/CMakeLists_app.txt
+@@ -867,6 +867,7 @@ elseif(PLATFORM STREQUAL "ios" OR PLATFORM STREQUAL "ios-simulator" OR PLATFORM
+    target_compile_definitions(vpinball PRIVATE
+       __LIBVPINBALL__
+       $<$<BOOL:${BUILD_LIBVPINBALL}>:VPX_LIB_NO_SDL_MAIN>
++      $<$<BOOL:${BUILD_LIBVPINBALL}>:VPX_LIB_DESKTOP_HOST>
+       __STANDALONE__
+ 
+       __LIBWINEVBS__
+diff --git a/src/core/def.h b/src/core/def.h
+index 7571158fe..f033821b0 100644
+--- a/src/core/def.h
++++ b/src/core/def.h
+@@ -109,7 +109,7 @@ inline std::filesystem::path PathFromUTF8OrString(const std::string& s) { return
+    #else
+       #define g_isStandalone false
+    #endif
+-   #ifdef __LIBVPINBALL__
++   #if defined(__LIBVPINBALL__) && !defined(VPX_LIB_DESKTOP_HOST)
+       #define g_isMobile true
+    #else
+       #define g_isMobile false
+@@ -130,7 +130,7 @@ inline std::filesystem::path PathFromUTF8OrString(const std::string& s) { return
+    #else
+       constexpr bool g_isStandalone = false;
+    #endif
+-   #ifdef __LIBVPINBALL__
++   #if defined(__LIBVPINBALL__) && !defined(VPX_LIB_DESKTOP_HOST)
+       constexpr bool g_isMobile = true;
+    #else
+       constexpr bool g_isMobile = false;

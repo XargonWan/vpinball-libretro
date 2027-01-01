@@ -50,6 +50,13 @@ if os.environ.get("VPX_HIDE_WINDOWS"):
     lib.VPinballSetHint(b"VPX_HIDE_WINDOWS", b"1")
 print("AppInit ->", lib.VPinballAppInit(), flush=True)
 lib.VPinballInit(on_event, on_rumble)
+# Embedded output: windowed playfield of a fixed size (the host presents the captured frames itself)
+view_w, view_h = (int(v) for v in os.environ.get("VPX_VIEW", "540x960").split("x"))
+lib.VPinballSaveValueInt(b"Player", b"StartupWizardVersion", 1)  # no first-run wizard in the captured frames
+lib.VPinballSaveValueInt(b"Player", b"NumberOfTimesToShowTouchMessage", 0)  # no touch hint in captured frames
+lib.VPinballSaveValueInt(b"Player", b"PlayfieldFullScreen", 0)
+lib.VPinballSaveValueInt(b"Player", b"PlayfieldWidth", view_w)
+lib.VPinballSaveValueInt(b"Player", b"PlayfieldHeight", view_h)
 print("Play ->", lib.VPinballPlay(table.encode()), flush=True)
 
 t0 = time.time()

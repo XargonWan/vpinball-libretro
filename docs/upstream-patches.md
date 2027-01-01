@@ -26,9 +26,14 @@ with `VPX_HIDE_WINDOWS=1`). NOT verified yet: that frames are actually rendered 
 ### 0004-add-vpinballcaptureframe-in-memory-frame-readback.patch
 `VPinballCaptureFrame(callback, user)`: reuses the asynchronous BGFX screenshot readback of the playfield window but delivers
 8 bit sRGBA pixels to a callback (worker thread) instead of writing a file (filenames with the `vpx-host-frame-` prefix are routed to the sink).
-- Verified: hidden windows, 900 iterations, 11 frames received, see `docs/vpx-first-frame.png` (real table render, 3840x1200).
-- Known: readback is a GPU->CPU copy a few frames late (fine for the standard desktop core, not for the Quest/VR path);
-  the window layout is VPX's default (wide) and a touch overlay is drawn because the library is still built in "mobile" mode.
+- Verified: hidden windows, 900 iterations, 11 frames received, see `docs/vpx-first-frame.png` (real table render, 540x960 portrait).
+- Known: readback is a GPU->CPU copy a few frames late (fine for the standard desktop core, not for the Quest/VR path).
+
+### 0005-keep-desktop-behaviour-for-desktop-libvpinball-hosts.patch
+`VPX_LIB_DESKTOP_HOST` (set with `BUILD_LIBVPINBALL`): `__LIBVPINBALL__` no longer implies `g_isMobile`, so windows follow the
+settings (windowed, configured size) instead of borderless fullscreen and the touch UI is not forced.
+The host configures VPX through the ini API before `VPinballPlay`: `Player/PlayfieldFullScreen=0`, `PlayfieldWidth`, `PlayfieldHeight`,
+`StartupWizardVersion=1` (no first-run wizard), `NumberOfTimesToShowTouchMessage=0` (no touch hint). Verified: clean 540x960 frames.
 
 ## Planned (from the Milestone 0 analysis):
 1. Desktop build of libvpinball without SDL main callbacks / forced mobile mode.
