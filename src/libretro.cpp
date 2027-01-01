@@ -12,6 +12,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <algorithm>
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>
@@ -34,6 +35,7 @@ enum { EV_INIT_COMPLETE, EV_EXTRACT_SCRIPT, EV_LOADING, EV_PLAYER_READY, EV_PLAY
 typedef void (*EventCb)(int, const char *);
 typedef void (*RumbleCb)(float, float, unsigned int);
 typedef void (*FrameCb)(const void *, unsigned int, unsigned int, void *);
+typedef void (*AudioCb)(const void *, unsigned int, unsigned int, unsigned int, int, unsigned int, void *);
 
 struct Engine {
   void *handle = nullptr;
@@ -46,6 +48,7 @@ struct Engine {
   int (*stop)() = nullptr;
   int (*captureFrame)(FrameCb, void *) = nullptr;
   int (*pushKey)(int, int) = nullptr;
+  void (*setAudioCallback)(AudioCb, void *) = nullptr;
   bool initialized = false; // VPinballInit may only run once per process
 } engine;
 
@@ -130,7 +133,8 @@ bool load_engine(const std::filesystem::path &dir) {
   }
   if (!(sym(engine.appInit, "VPinballAppInit") && sym(engine.appIterate, "VPinballAppIterate") && sym(engine.init, "VPinballInit") &&
         sym(engine.setHint, "VPinballSetHint") && sym(engine.saveInt, "VPinballSaveValueInt") && sym(engine.play, "VPinballPlay") &&
-        sym(engine.stop, "VPinballStop") && sym(engine.captureFrame, "VPinballCaptureFrame") && sym(engine.pushKey, "VPinballPushKey"))) {
+        sym(engine.stop, "VPinballStop") && sym(engine.captureFrame, "VPinballCaptureFrame") && sym(engine.pushKey, "VPinballPushKey") &&
+        sym(engine.setAudioCallback, "VPinballSetAudioCallback"))) {
     dlclose(engine.handle);
     engine = Engine{};
     return false;
@@ -186,6 +190,60 @@ void release_input() {
     }
 }
 
+// ---- audio: VPX mixes and feeds a silent SDL device; a copy of each device's mix is queued here and pulled by retro_run ----
+// The SDL dummy device opens at its own default rate (44100 Hz in practice): the core reports that rate and lets the frontend resample.
+std::atomic<unsigned> audio_rate{44100};
+struct AudioSource {
+  unsigned id;
+  std::vector<int16_t> fifo; // interleaved stereo
+};
+std::mutex audio_mutex;
+std::vector<AudioSource> audio_sources;
+
+// Called from SDL audio threads
+void on_audio(const void *samples, unsigned frames, unsigned channels, unsigned rate, int format, unsigned source, void *) {
+  if (channels == 0) return;
+  audio_rate = rate; // sample rate of the device VPX opened
+  std::lock_guard<std::mutex> lock(audio_mutex);
+  AudioSource *src = nullptr;
+  for (auto &a : audio_sources)
+    if (a.id == source) src = &a;
+  if (!src) {
+    audio_sources.push_back({source, {}});
+    src = &audio_sources.back();
+  }
+  // keep at most ~4 runs of latency: drop the oldest audio if the frontend does not consume it
+  const size_t cap = size_t(rate / 60) * 4 * 2;
+  if (src->fifo.size() > cap) src->fifo.erase(src->fifo.begin(), src->fifo.end() - cap / 2);
+  for (unsigned f = 0; f < frames; ++f) {
+    for (unsigned c = 0; c < 2; ++c) {
+      const unsigned ch = c < channels ? c : channels - 1;
+      int16_t v;
+      if (format == 1) {
+        float x = static_cast<const float *>(samples)[f * channels + ch];
+        x = x > 1.f ? 1.f : (x < -1.f ? -1.f : x);
+        v = static_cast<int16_t>(x * 32767.f);
+      } else
+        v = static_cast<const int16_t *>(samples)[f * channels + ch];
+      src->fifo.push_back(v);
+    }
+  }
+}
+
+// Sums what every source has queued (zero-padded on underrun) into one frame-aligned chunk
+void pull_audio(int16_t *out, size_t frames) {
+  std::vector<int32_t> acc(frames * 2, 0);
+  {
+    std::lock_guard<std::mutex> lock(audio_mutex);
+    for (auto &a : audio_sources) {
+      const size_t n = std::min(a.fifo.size(), frames * 2);
+      for (size_t i = 0; i < n; ++i) acc[i] += a.fifo[i];
+      a.fifo.erase(a.fifo.begin(), a.fifo.begin() + n);
+    }
+  }
+  for (size_t i = 0; i < frames * 2; ++i) out[i] = static_cast<int16_t>(acc[i] > 32767 ? 32767 : (acc[i] < -32768 ? -32768 : acc[i]));
+}
+
 bool wait_for(std::atomic<bool> &flag, double seconds) {
   const auto end = std::chrono::steady_clock::now() + std::chrono::duration<double>(seconds);
   while (!flag && !player_failed && std::chrono::steady_clock::now() < end) {
@@ -225,7 +283,7 @@ RETRO_API void retro_get_system_info(retro_system_info *i) {
 RETRO_API void retro_get_system_av_info(retro_system_av_info *a) {
   std::memset(a, 0, sizeof(*a));
   a->geometry = {VIEW_W, VIEW_H, VIEW_W, VIEW_H, (float)VIEW_W / VIEW_H};
-  a->timing = {60.0, 48000.0};
+  a->timing = {60.0, (double)audio_rate.load()};
 }
 RETRO_API void retro_set_controller_port_device(unsigned, unsigned) {}
 RETRO_API void retro_reset(void) {}
@@ -256,7 +314,8 @@ RETRO_API bool retro_load_game(const retro_game_info *g) {
   // Preferences (ini, nvram, ...) go under the frontend's save directory, not the user's data home
   const char *save_dir = nullptr;
   if (env_cb(RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY, &save_dir) && save_dir && *save_dir) setenv("XDG_DATA_HOME", save_dir, 1);
-  if (!getenv("SDL_AUDIODRIVER")) setenv("SDL_AUDIODRIVER", "dummy", 0); // audio output is not wired to Libretro yet
+  // Audio goes to the frontend: VPX plays on a silent SDL device whose mix is copied to on_audio
+  setenv("SDL_AUDIODRIVER", "dummy", 1);
 
   if (!load_engine(engine_dir)) return false;
 
@@ -265,6 +324,11 @@ RETRO_API bool retro_load_game(const retro_game_info *g) {
   frame_fresh = false;
   frame_xrgb.clear();
 
+  {
+    std::lock_guard<std::mutex> lock(audio_mutex);
+    audio_sources.clear();
+  }
+  engine.setAudioCallback(on_audio, nullptr);
   engine.setHint("VPX_HIDE_WINDOWS", "1");
   engine.setHint("VPX_APP_PATH", engine_dir.c_str());
   if (!engine.initialized) {
@@ -324,6 +388,7 @@ RETRO_API void retro_unload_game(void) {
     std::this_thread::sleep_for(std::chrono::milliseconds(5));
     if (player_closed && i > 200) break;
   }
+  engine.setAudioCallback(nullptr, nullptr);
   // libvpinball stays loaded on purpose: SDL, BGFX and VPX keep process-wide state that cannot be torn down; a later
   // load_game only needs VPinballPlay again.
 }
@@ -352,8 +417,14 @@ RETRO_API void retro_run(void) {
     }
   }
   if (!presented) video_cb(nullptr, VIEW_W, VIEW_H, 0); // duplicate the previous frame
-  static int16_t silence[800 * 2];
-  audio_batch_cb(silence, 800);
+  // frames per run at the device rate (the remainder is carried over so the average is exact)
+  static unsigned audio_carry = 0;
+  audio_carry += audio_rate;
+  const size_t audio_frames = audio_carry / 60;
+  audio_carry %= 60;
+  std::vector<int16_t> audio(audio_frames * 2);
+  pull_audio(audio.data(), audio_frames);
+  audio_batch_cb(audio.data(), audio_frames);
 }
 
 // No save states: VPX/PinMAME state cannot be serialized reliably.

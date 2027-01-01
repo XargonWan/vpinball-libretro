@@ -47,12 +47,20 @@ change without input, ~1024 when the key is pressed and ~1027 when released. The
 show flipper movement (the frame looks identical): use a table whose script reacts to the keys.
 Analog plunger and nudge are mapped to the launch-ball and nudge keys for now; proper analog axes are a later patch.
 
+### 0008-add-vpinballsetaudiocallback-host-audio-copy.patch
+`VPinballSetAudioCallback(cb, user)`: a copy of each opened audio device's final mix (interleaved s16 or f32, rate, channels, source id)
+is handed to the host from the SDL audio thread, in `ma_audio_callback_playback__sdl`. VPX still feeds its SDL device, so the host selects
+the silent `dummy` SDL driver. Verified with `VPX_TEST_AUDIO=1 tools/libvpinball_smoke.py`: 2 sources (table + backglass), 44100 Hz stereo s16,
+~1.2M frames delivered in a run, and RetroArch takes the rate from the core ("Set audio input rate to: 44100 Hz").
+NOT verified: non-silent audio. The available test tables (the VPX default table, the calibration tables) contain no sounds, so
+the peak is 0; it needs a table with sound assets (none is redistributable in this repo).
+
 ## Core status (src/libretro.cpp)
 The core dlopens `<core dir>/vpinball/libvpinball.so` (`tools/stage-package.sh` builds that layout), uses `RTLD_DEEPBIND`
 (RetroArch links SDL2, whose `SDL_*` symbols would otherwise capture libvpinball's SDL3 calls), puts VPX preferences under the
 frontend save directory (`XDG_DATA_HOME`), and shows the playfield frames read back with `VPinballCaptureFrame`.
 Verified with RetroArch (null drivers, SDL on Wayland): table starts, frames arrive (`docs/retroarch-frame.png`), clean unload, exit code 0.
-Input: the core maps the pad to those keys (`push_input`); that mapping is not exercised by an automated test yet (RetroArch null input). NOT done yet: audio, reload in the same process, core options, release packaging.
+Input: the core maps the pad to those keys (`push_input`); that mapping is not exercised by an automated test yet (RetroArch null input). Audio: the core queues each source's mix and sums them per `retro_run`, reporting the device rate (44100 Hz) to the frontend. NOT done yet: reload in the same process, core options, release packaging.
 
 ## Planned (from the Milestone 0 analysis):
 1. Desktop build of libvpinball without SDL main callbacks / forced mobile mode.

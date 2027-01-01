@@ -1,0 +1,90 @@
+diff --git a/lib/include/vpinball/VPinballLib_C.h b/lib/include/vpinball/VPinballLib_C.h
+index 80fa1a1fd..241747989 100644
+--- a/lib/include/vpinball/VPinballLib_C.h
++++ b/lib/include/vpinball/VPinballLib_C.h
+@@ -100,6 +100,14 @@ VPINBALLAPI VPINBALL_STATUS VPinballCaptureFrame(VPinballFrameCallback callback,
+ // magna, return launch ball, Z / slash / space nudge, 5 add credit, 1 start). Call from the same thread as VPinballAppIterate.
+ VPINBALLAPI VPINBALL_STATUS VPinballPushKey(int sdlScancode, int pressed);
+ 
++// Copy of the mixed audio for hosts that play it themselves. The callback is called from SDL audio threads, once per device
++// period and per opened audio device (sourceId identifies the device: table sound, backglass, haptics), with interleaved samples
++// (format 0: signed 16 bit, 1: 32 bit float). VPX keeps feeding its SDL audio device, so the host should select a silent SDL
++// driver (SDL_AUDIODRIVER=dummy): its sample rate, format and channels can be requested with the SDL hints SDL_AUDIO_FREQUENCY,
++// SDL_AUDIO_FORMAT and SDL_AUDIO_CHANNELS. Pass a null callback to stop.
++typedef void (*VPinballAudioCallback)(const void* pSamples, unsigned int frames, unsigned int channels, unsigned int sampleRate, int format, unsigned int sourceId, void* pUserData);
++VPINBALLAPI void VPinballSetAudioCallback(VPinballAudioCallback callback, void* pUserData);
++
+ // Zip
+ 
+ VPINBALLAPI VPINBALL_STATUS VPinballZipCreate(const char* pSourcePath, const char* pDestPath, VPinballZipCallback callback);
+diff --git a/lib/src/VPinballLib_C.cpp b/lib/src/VPinballLib_C.cpp
+index f8ac4d939..4fd4b03c7 100644
+--- a/lib/src/VPinballLib_C.cpp
++++ b/lib/src/VPinballLib_C.cpp
+@@ -11,6 +11,7 @@
+ #include "../include/vpinball/VPinballLib_C.h"
+ #include "VPinballLib.h"
+ #include "ZipUtils.h"
++#include "audio/AudioPlayer.h"
+ 
+ #ifndef VPX_LIB_NO_SDL_MAIN
+ SDL_AppResult SDL_AppInit(void **appstate, int argc, char **argv)
+@@ -182,6 +183,11 @@ VPINBALLAPI VPINBALL_STATUS VPinballPushKey(int sdlScancode, int pressed)
+    return VPinballLib::VPinballLib::Instance().PushKey(sdlScancode, pressed != 0);
+ }
+ 
++VPINBALLAPI void VPinballSetAudioCallback(VPinballAudioCallback callback, void* pUserData)
++{
++   VPX::SetHostAudioCallback(callback, pUserData);
++}
++
+ VPINBALLAPI VPINBALL_STATUS VPinballStop()
+ {
+    return VPinballLib::VPinballLib::Instance().Stop();
+diff --git a/src/audio/AudioPlayer.cpp b/src/audio/AudioPlayer.cpp
+index 6b075b07c..7fa887e68 100644
+--- a/src/audio/AudioPlayer.cpp
++++ b/src/audio/AudioPlayer.cpp
+@@ -136,6 +136,15 @@ static ma_result ma_context_get_device_info__sdl(ma_context* pContext, ma_device
+    return MA_SUCCESS;
+ }
+ 
++static std::atomic<VPX::HostAudioCallback> s_hostAudioCallback { nullptr };
++static std::atomic<void*> s_hostAudioUserData { nullptr };
++
++void VPX::SetHostAudioCallback(HostAudioCallback callback, void* pUserData)
++{
++   s_hostAudioUserData = pUserData;
++   s_hostAudioCallback = callback;
++}
++
+ void ma_audio_callback_playback__sdl(void* pUserData, SDL_AudioStream* stream, int additional_amount, const int total_amount)
+ {
+    set_denormals_flush_to_zero_once(); // all of miniaudio's mixing happens below, on a thread created by SDL
+@@ -157,6 +166,9 @@ void ma_audio_callback_playback__sdl(void* pUserData, SDL_AudioStream* stream, i
+    }
+    else
+       ma_device__read_frames_from_client(&pDevice->device, nFrames, pDevice->buffer.data());
++   if (const VPX::HostAudioCallback hostCallback = s_hostAudioCallback.load(); hostCallback != nullptr && (sdlFormat == ma_format_s16 || sdlFormat == ma_format_f32))
++      hostCallback(pDevice->buffer.data(), nFrames, channels, pDevice->device.playback.internalSampleRate, sdlFormat == ma_format_f32 ? 1 : 0, static_cast<unsigned int>(pDevice->deviceID),
++         s_hostAudioUserData.load());
+    SDL_PutAudioStreamData(stream, pDevice->buffer.data(), nFrames * sizePerSDLFrame);
+ }
+ 
+diff --git a/src/audio/AudioPlayer.h b/src/audio/AudioPlayer.h
+index b291b1610..18f6d36af 100644
+--- a/src/audio/AudioPlayer.h
++++ b/src/audio/AudioPlayer.h
+@@ -15,6 +15,12 @@ struct ma_device_ex;
+ namespace VPX
+ {
+ 
++// Optional copy of the mixed audio, for hosts embedding VPX (see VPinballSetAudioCallback). Called from SDL audio threads
++// with interleaved samples (format: 0 = signed 16 bit, 1 = 32 bit float), one source per opened audio device.
++typedef void (*HostAudioCallback)(const void* pSamples, unsigned int frames, unsigned int channels, unsigned int sampleRate, int format, unsigned int sourceId, void* pUserData);
++void SetHostAudioCallback(HostAudioCallback callback, void* pUserData);
++
++
+ // Playfield sound playback mode
+ // =============================
+ // This option select how the playfield table sounds are rendered. While default backglass audio and streamed audio (VPinMAME, 

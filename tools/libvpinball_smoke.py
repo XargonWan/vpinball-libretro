@@ -34,6 +34,22 @@ def on_frame(pixels, w, h, user):
     frames["n"] += 1
     frames["last"] = (w, h, ctypes.string_at(pixels, w * h * 4))
 
+audio = {"frames": 0, "peak": 0, "format": None, "rate": None, "channels": None, "sources": set()}
+
+@ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_uint, ctypes.c_uint, ctypes.c_uint, ctypes.c_int, ctypes.c_uint, ctypes.c_void_p)
+def on_audio(samples, frames, channels, rate, fmt, source, user):
+    audio["frames"] += frames
+    audio["format"], audio["rate"], audio["channels"] = fmt, rate, channels
+    audio["sources"].add(source)
+    n = frames * channels
+    if fmt == 1:
+        data = struct.unpack("<%df" % n, ctypes.string_at(samples, n * 4))
+        peak = max((abs(v) for v in data), default=0) * 32767
+    else:
+        data = struct.unpack("<%dh" % n, ctypes.string_at(samples, n * 2))
+        peak = max((abs(v) for v in data), default=0)
+    audio["peak"] = max(audio["peak"], peak)
+
 def write_png(path, w, h, rgba):
     raw = b"".join(b"\x00" + rgba[y * w * 4:(y + 1) * w * 4] for y in range(h))
     def chunk(t, d):
@@ -50,6 +66,8 @@ lib.VPinballCaptureFrame.restype = ctypes.c_int
 
 if os.environ.get("VPX_HIDE_WINDOWS"):
     lib.VPinballSetHint(b"VPX_HIDE_WINDOWS", b"1")
+if os.environ.get("VPX_TEST_AUDIO"):
+    lib.VPinballSetAudioCallback(on_audio, None)
 print("AppInit ->", lib.VPinballAppInit(), flush=True)
 lib.VPinballInit(on_event, on_rumble)
 # Embedded output: windowed playfield of a fixed size (the host presents the captured frames itself)
@@ -129,6 +147,8 @@ for _ in range(200):
         break
     time.sleep(0.005)
 
+if os.environ.get("VPX_TEST_AUDIO"):
+    print("audio: %d frames, rate %s, channels %s, format %s, %d source(s), peak %d" % (audio["frames"], audio["rate"], audio["channels"], audio["format"], len(audio["sources"]), audio["peak"]))
 print("frames received:", frames["n"])
 frame_ok = False
 if frames["last"]:
@@ -140,6 +160,7 @@ if frames["last"]:
         write_png(out_png, w, h, px)
         print("wrote", out_png)
 print("events:", seen)
-ok = "PLAYER_READY" in seen and "PLAYER_FAILED" not in seen and frame_ok and input_ok
+audio_ok = not os.environ.get("VPX_TEST_AUDIO") or (audio["frames"] > 44100)
+ok = audio_ok and "PLAYER_READY" in seen and "PLAYER_FAILED" not in seen and frame_ok and input_ok
 print("RESULT", "PASS" if ok else "FAIL")
 sys.exit(0 if ok else 1)
