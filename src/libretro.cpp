@@ -45,6 +45,7 @@ struct Engine {
   int (*play)(const char *) = nullptr;
   int (*stop)() = nullptr;
   int (*captureFrame)(FrameCb, void *) = nullptr;
+  int (*pushKey)(int, int) = nullptr;
   bool initialized = false; // VPinballInit may only run once per process
 } engine;
 
@@ -129,12 +130,60 @@ bool load_engine(const std::filesystem::path &dir) {
   }
   if (!(sym(engine.appInit, "VPinballAppInit") && sym(engine.appIterate, "VPinballAppIterate") && sym(engine.init, "VPinballInit") &&
         sym(engine.setHint, "VPinballSetHint") && sym(engine.saveInt, "VPinballSaveValueInt") && sym(engine.play, "VPinballPlay") &&
-        sym(engine.stop, "VPinballStop") && sym(engine.captureFrame, "VPinballCaptureFrame"))) {
+        sym(engine.stop, "VPinballStop") && sym(engine.captureFrame, "VPinballCaptureFrame") && sym(engine.pushKey, "VPinballPushKey"))) {
     dlclose(engine.handle);
     engine = Engine{};
     return false;
   }
   return true;
+}
+
+// ---- input: Libretro pad -> VPX virtual keyboard (SDL_Scancode values, VPX's default keyboard action bindings) ----
+constexpr int SC_1 = 30, SC_5 = 34, SC_Z = 29, SC_RETURN = 40, SC_SPACE = 44, SC_SLASH = 56, SC_LCTRL = 224, SC_LSHIFT = 225, SC_RCTRL = 228,
+              SC_RSHIFT = 229;
+struct KeyBinding {
+  int scancode;
+  bool down;
+} bindings[] = {
+    {SC_LSHIFT, false}, // 0 left flipper
+    {SC_RSHIFT, false}, // 1 right flipper
+    {SC_LCTRL, false},  // 2 left magna-save
+    {SC_RCTRL, false},  // 3 right magna-save
+    {SC_1, false},      // 4 start
+    {SC_5, false},      // 5 add credit
+    {SC_RETURN, false}, // 6 launch ball (plunger)
+    {SC_Z, false},      // 7 nudge left
+    {SC_SLASH, false},  // 8 nudge right
+    {SC_SPACE, false},  // 9 nudge up
+};
+constexpr int ANALOG_THRESHOLD = 0x4000; // half deflection
+
+void push_input() {
+  auto pad = [](unsigned id) { return input_state_cb(0, RETRO_DEVICE_JOYPAD, 0, id) != 0; };
+  auto analog = [](unsigned index, unsigned axis) { return int(input_state_cb(0, RETRO_DEVICE_ANALOG, index, axis)); };
+  const int lx = analog(RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_X);
+  const int ly = analog(RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_Y);
+  const int ry = analog(RETRO_DEVICE_INDEX_ANALOG_RIGHT, RETRO_DEVICE_ID_ANALOG_Y);
+  const bool want[] = {
+      pad(RETRO_DEVICE_ID_JOYPAD_L),      pad(RETRO_DEVICE_ID_JOYPAD_R),     pad(RETRO_DEVICE_ID_JOYPAD_L2),
+      pad(RETRO_DEVICE_ID_JOYPAD_R2),     pad(RETRO_DEVICE_ID_JOYPAD_START), pad(RETRO_DEVICE_ID_JOYPAD_SELECT),
+      pad(RETRO_DEVICE_ID_JOYPAD_B) || ry > ANALOG_THRESHOLD, // pulling the right stick back launches the ball
+      lx < -ANALOG_THRESHOLD,             lx > ANALOG_THRESHOLD,             ly < -ANALOG_THRESHOLD,
+  };
+  for (size_t i = 0; i < sizeof(bindings) / sizeof(bindings[0]); ++i) {
+    if (want[i] != bindings[i].down) {
+      bindings[i].down = want[i];
+      engine.pushKey(bindings[i].scancode, want[i] ? 1 : 0);
+    }
+  }
+}
+
+void release_input() {
+  for (auto &b : bindings)
+    if (b.down) {
+      b.down = false;
+      if (engine.pushKey) engine.pushKey(b.scancode, 0);
+    }
 }
 
 bool wait_for(std::atomic<bool> &flag, double seconds) {
@@ -191,9 +240,10 @@ RETRO_API bool retro_load_game(const retro_game_info *g) {
       {0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R, "Right flipper"},
       {0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L2, "Left magna-save"},
       {0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R2, "Right magna-save"},
+      {0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_B, "Launch ball"},
       {0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_START, "Start"},
       {0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_SELECT, "Coin"},
-      {0, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_RIGHT, RETRO_DEVICE_ID_ANALOG_Y, "Plunger"},
+      {0, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_RIGHT, RETRO_DEVICE_ID_ANALOG_Y, "Plunger (pull back)"},
       {0, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_X, "Nudge X"},
       {0, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_Y, "Nudge Y"},
       {0, 0, 0, 0, nullptr}};
@@ -254,6 +304,7 @@ RETRO_API bool retro_load_game_special(unsigned, const retro_game_info *, size_t
 RETRO_API void retro_unload_game(void) {
   if (!game_loaded) return;
   game_loaded = false;
+  release_input();
   logf(RETRO_LOG_INFO, "frame captures: %u requested, %u received, %u refused", frames_requested.load(), frames_received.load(), request_failures.load());
   if (const char *dump = getenv("VPX_LIBRETRO_DUMP_FRAME")) { // diagnostics: write the last presented frame as PPM
     std::lock_guard<std::mutex> lock(frame_mutex);
@@ -280,6 +331,7 @@ RETRO_API unsigned retro_get_region(void) { return RETRO_REGION_NTSC; }
 
 RETRO_API void retro_run(void) {
   input_poll_cb();
+  push_input();
   engine.appIterate();
 
   if (!capture_pending.exchange(true)) {

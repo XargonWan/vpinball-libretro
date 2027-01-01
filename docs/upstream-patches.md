@@ -39,12 +39,20 @@ The host configures VPX through the ini API before `VPinballPlay`: `Player/Playf
 `SDL_SetHint("VPX_APP_PATH", dir)` overrides the application path (normally the executable's directory) where VPX looks for
 `assets/`, `scripts/` and `docs/`. Needed when the host is not the VPX executable.
 
+### 0007-add-vpinballpushkey-input-injection.patch
+`VPinballPushKey(sdlScancode, pressed)` feeds `InputManager::PushButtonEvent` on the keyboard device, so VPX's normal keyboard
+bindings apply (LShift/RShift flippers, LCtrl/RCtrl magna, Return launch ball, Z / slash / space nudge, 5 credit, 1 start).
+Verified (`VPX_TEST_INPUT=1 tools/libvpinball_smoke.py` on `docs/Nudge Test and Calibration.vpx`): in the left flipper region 0 pixels
+change without input, ~1024 when the key is pressed and ~1027 when released. The default test table has an empty script, so it cannot
+show flipper movement (the frame looks identical): use a table whose script reacts to the keys.
+Analog plunger and nudge are mapped to the launch-ball and nudge keys for now; proper analog axes are a later patch.
+
 ## Core status (src/libretro.cpp)
 The core dlopens `<core dir>/vpinball/libvpinball.so` (`tools/stage-package.sh` builds that layout), uses `RTLD_DEEPBIND`
 (RetroArch links SDL2, whose `SDL_*` symbols would otherwise capture libvpinball's SDL3 calls), puts VPX preferences under the
 frontend save directory (`XDG_DATA_HOME`), and shows the playfield frames read back with `VPinballCaptureFrame`.
 Verified with RetroArch (null drivers, SDL on Wayland): table starts, frames arrive (`docs/retroarch-frame.png`), clean unload, exit code 0.
-NOT done yet: input injection, audio, reload in the same process, core options, release packaging.
+Input: the core maps the pad to those keys (`push_input`); that mapping is not exercised by an automated test yet (RetroArch null input). NOT done yet: audio, reload in the same process, core options, release packaging.
 
 ## Planned (from the Milestone 0 analysis):
 1. Desktop build of libvpinball without SDL main callbacks / forced mobile mode.

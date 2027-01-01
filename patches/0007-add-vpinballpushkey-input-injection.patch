@@ -1,0 +1,61 @@
+diff --git a/lib/include/vpinball/VPinballLib_C.h b/lib/include/vpinball/VPinballLib_C.h
+index ca7f46a9e..80fa1a1fd 100644
+--- a/lib/include/vpinball/VPinballLib_C.h
++++ b/lib/include/vpinball/VPinballLib_C.h
+@@ -95,6 +95,11 @@ VPINBALLAPI VPINBALL_STATUS VPinballStop();
+ // recently registered request's frame.
+ VPINBALLAPI VPINBALL_STATUS VPinballCaptureFrame(VPinballFrameCallback callback, void* pUserData);
+ 
++// Input injection for hosts that own the input devices. Reports a press or release of a key of the virtual keyboard, using
++// SDL_Scancode values, so the player's keyboard action bindings apply (by default: left/right shift flippers, left/right control
++// magna, return launch ball, Z / slash / space nudge, 5 add credit, 1 start). Call from the same thread as VPinballAppIterate.
++VPINBALLAPI VPINBALL_STATUS VPinballPushKey(int sdlScancode, int pressed);
++
+ // Zip
+ 
+ VPINBALLAPI VPINBALL_STATUS VPinballZipCreate(const char* pSourcePath, const char* pDestPath, VPinballZipCallback callback);
+diff --git a/lib/src/VPinballLib.cpp b/lib/src/VPinballLib.cpp
+index 63ea60b86..046871559 100644
+--- a/lib/src/VPinballLib.cpp
++++ b/lib/src/VPinballLib.cpp
+@@ -617,4 +617,12 @@ VPINBALL_STATUS VPinballLib::CaptureFrame(VPinballFrameCallback callback, void*
+    return VPINBALL_STATUS_SUCCESS;
+ }
+ 
++VPINBALL_STATUS VPinballLib::PushKey(int sdlScancode, bool pressed)
++{
++   if (g_pplayer == nullptr || sdlScancode <= 0 || sdlScancode > 0xFFFF)
++      return VPINBALL_STATUS_FAILURE;
++   g_pplayer->m_pininput.PushButtonEvent(g_pplayer->m_pininput.GetKeyboardDeviceId(), static_cast<uint16_t>(sdlScancode), SDL_GetTicksNS(), pressed);
++   return VPINBALL_STATUS_SUCCESS;
++}
++
+ }
+diff --git a/lib/src/VPinballLib.h b/lib/src/VPinballLib.h
+index ac2cc9ba6..da2a48016 100644
+--- a/lib/src/VPinballLib.h
++++ b/lib/src/VPinballLib.h
+@@ -69,6 +69,7 @@ public:
+    VPINBALL_STATUS Play(const string& tablePath);
+    VPINBALL_STATUS Stop();
+    VPINBALL_STATUS CaptureFrame(VPinballFrameCallback callback, void* pUserData);
++   VPINBALL_STATUS PushKey(int sdlScancode, bool pressed);
+    void SetGameLoop(std::function<void()> gameLoop) { m_gameLoop = gameLoop; }
+ 
+    static void SetupStaticPlugins(MsgPI::MsgPluginManager& manager);
+diff --git a/lib/src/VPinballLib_C.cpp b/lib/src/VPinballLib_C.cpp
+index c0b4e4408..f8ac4d939 100644
+--- a/lib/src/VPinballLib_C.cpp
++++ b/lib/src/VPinballLib_C.cpp
+@@ -177,6 +177,11 @@ VPINBALLAPI VPINBALL_STATUS VPinballCaptureFrame(VPinballFrameCallback callback,
+    return VPinballLib::VPinballLib::Instance().CaptureFrame(callback, pUserData);
+ }
+ 
++VPINBALLAPI VPINBALL_STATUS VPinballPushKey(int sdlScancode, int pressed)
++{
++   return VPinballLib::VPinballLib::Instance().PushKey(sdlScancode, pressed != 0);
++}
++
+ VPINBALLAPI VPINBALL_STATUS VPinballStop()
+ {
+    return VPinballLib::VPinballLib::Instance().Stop();
