@@ -1,4 +1,4 @@
-# UNTESTED on GitHub runners: the same steps were run by hand on Fedora. Dependency build takes a long time, hence the cache.
+# Verified on GitHub (ubuntu-24.04): ~36 min cold build, produces the core .so. No runtime test in CI yet (needs a display and a table).
 name: linux-x64
 on: [push, pull_request]
 jobs:
