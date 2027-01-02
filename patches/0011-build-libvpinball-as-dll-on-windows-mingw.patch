@@ -1,0 +1,149 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 5266e1648..0b8970d73 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -87,7 +87,7 @@ project(vpinball VERSION "${VERSION_MAJOR}.${VERSION_MINOR}.${VERSION_REV}")
+ message(STATUS "VPX build: RENDERER=${RENDERER} PLATFORM=${PLATFORM} ARCH=${ARCH}")
+ 
+ option(BUILD_APP "Build the application; the plugins are always built" ON)
+-option(BUILD_LIBVPINBALL "Build libvpinball as a shared library instead of the standalone player (linux only, for embedding hosts such as a Libretro core)" OFF)
++option(BUILD_LIBVPINBALL "Build libvpinball as a shared library instead of the standalone player (linux and windows-mingw, for embedding hosts such as a Libretro core)" OFF)
+ message(STATUS "BUILD_APP: ${BUILD_APP}")
+ 
+ option(POST_BUILD_COPY_EXT_LIBS "Copy external libraries to build directory" ON)
+diff --git a/lib/include/vpinball/VPinballLib_C.h b/lib/include/vpinball/VPinballLib_C.h
+index 48f88a8d5..22c071b4e 100644
+--- a/lib/include/vpinball/VPinballLib_C.h
++++ b/lib/include/vpinball/VPinballLib_C.h
+@@ -2,7 +2,7 @@
+ 
+ #pragma once
+ 
+-#ifdef _MSC_VER
++#ifdef _WIN32
+ #define VPINBALLAPI extern "C" __declspec(dllexport)
+ #else
+ #define VPINBALLAPI extern "C" __attribute__((visibility("default")))
+diff --git a/make/CMakeLists_app.txt b/make/CMakeLists_app.txt
+index 4e922dffd..b8571114a 100644
+--- a/make/CMakeLists_app.txt
++++ b/make/CMakeLists_app.txt
+@@ -394,7 +394,7 @@ if(PLATFORM STREQUAL "windows")
+ 
+ # Windows MinGW build (BGFX)
+ 
+-elseif(PLATFORM STREQUAL "windows-mingw")
++elseif(PLATFORM STREQUAL "windows-mingw" AND NOT BUILD_LIBVPINBALL)
+    set_source_files_properties(
+       third-party/include/miniz/miniz.c PROPERTIES LANGUAGE CXX
+    )
+@@ -834,10 +834,17 @@ elseif(PLATFORM STREQUAL "linux" AND NOT BUILD_LIBVPINBALL)
+ 
+ # iOS and Android libvpinball build
+ 
+-elseif(PLATFORM STREQUAL "ios" OR PLATFORM STREQUAL "ios-simulator" OR PLATFORM STREQUAL "android" OR (PLATFORM STREQUAL "linux" AND BUILD_LIBVPINBALL))
++elseif(PLATFORM STREQUAL "ios" OR PLATFORM STREQUAL "ios-simulator" OR PLATFORM STREQUAL "android" OR (PLATFORM STREQUAL "linux" AND BUILD_LIBVPINBALL) OR (PLATFORM STREQUAL "windows-mingw" AND BUILD_LIBVPINBALL))
+ 
+    set(VPINBALL_SOURCES ${VPX_LIB_SOURCES})
+ 
++   if(PLATFORM STREQUAL "windows-mingw")
++      # libvpinball.dll (MinGW/UCRT64, like the platform's former standalone player): miniz is C compiled as C++, as for the player
++      set_source_files_properties(third-party/include/miniz/miniz.c PROPERTIES LANGUAGE CXX)
++      enable_language(RC)
++      # UTF-8 process code page: the manifest of a DLL is ignored, VPX needs the host to set it (see the core); nothing embedded here
++   endif()
++
+    if(PLATFORM STREQUAL "ios" OR PLATFORM STREQUAL "ios-simulator")
+       list(APPEND VPINBALL_SOURCES
+          lib/src/VPinballLib_iOS.h
+@@ -860,6 +867,7 @@ elseif(PLATFORM STREQUAL "ios" OR PLATFORM STREQUAL "ios-simulator" OR PLATFORM
+       ${CMAKE_SOURCE_DIR}
+       ${CMAKE_SOURCE_DIR}/third-party/include/libwinevbs/atl/include
+       ${CMAKE_SOURCE_DIR}/third-party/include/libwinevbs/wine/include
++      $<$<STREQUAL:${PLATFORM},windows-mingw>:${CMAKE_SOURCE_DIR}/third-party/include/libwinevbs/wine/include/msvcrt>
+       src
+       plugins
+    )
+@@ -871,8 +879,11 @@ elseif(PLATFORM STREQUAL "ios" OR PLATFORM STREQUAL "ios-simulator" OR PLATFORM
+       __STANDALONE__
+ 
+       __LIBWINEVBS__
+-      __WINESRC__
++      $<$<NOT:$<STREQUAL:${PLATFORM},windows-mingw>>:__WINESRC__>
+       WINE_UNICODE_NATIVE
++      $<$<STREQUAL:${PLATFORM},windows-mingw>:WINBOOL=int>
++      $<$<STREQUAL:${PLATFORM},windows-mingw>:WIN32_LEAN_AND_MEAN>
++      $<$<STREQUAL:${PLATFORM},windows-mingw>:NOMINMAX>
+ 
+       ENABLE_BGFX
+       $<$<BOOL:${ENABLE_XR}>:ENABLE_XR>
+@@ -882,6 +893,7 @@ elseif(PLATFORM STREQUAL "ios" OR PLATFORM STREQUAL "ios-simulator" OR PLATFORM
+    target_compile_options(vpinball PUBLIC
+       -Wno-inconsistent-missing-override
+       -Wno-missing-exception-spec
++      $<$<AND:$<STREQUAL:${PLATFORM},windows-mingw>,$<CXX_COMPILER_ID:GNU>,$<COMPILE_LANGUAGE:CXX>>:-Wno-template-body>
+       $<$<OR:$<CXX_COMPILER_ID:Clang>,$<CXX_COMPILER_ID:AppleClang>>:
+          -fdenormal-fp-math=preserve-sign
+          -freciprocal-math
+@@ -905,6 +917,40 @@ elseif(PLATFORM STREQUAL "ios" OR PLATFORM STREQUAL "ios-simulator" OR PLATFORM
+       "${RUNTIME_LIBS_DIR}"
+    )
+ 
++   if(PLATFORM STREQUAL "windows-mingw")
++      # MinGW: libraries carry the x64 suffix of the platform's external.sh (BGFX static, the rest import libraries of DLLs
++      # that ship next to vpinball.dll); plugins are linked statically, see BUILD_LIBVPINBALL
++      target_link_libraries(vpinball PUBLIC
++         bgfx64 bimg64 bimg_encode64 bx64
++         SDL364 SDL3_image64 SDL3_ttf64
++         freeimage64
++         pinmame64 altsound64 zedmd64 serum64 dmdutil64 pupdmd64 vni64 dof64
++         avcodec64 avformat64 avutil64 swresample64 swscale64
++         winevbs64
++         opusfile opus ogg spatialaudio mysofa z
++         backtrace dbghelp
++         AltSoundPlugin
++         AlphaDMDPlugin
++         B2SPlugin
++         DMDUtilPlugin
++         DOFPlugin
++         FlexDMDPlugin
++         HelloScriptPlugin
++         HelloWorldPlugin
++         InspectorPlugin
++         PinMAMEPlugin
++         PUPPlugin
++         RemoteControlPlugin
++         NixiePlugin
++         SerumPlugin
++         VNIPlugin
++         WMPPlugin
++         UpscaleDMDPlugin
++         ws2_32 iphlpapi winmm imm32 version setupapi ole32 oleaut32 uuid
++      )
++      set_target_properties(vpinball PROPERTIES PREFIX "")
++      target_link_options(vpinball PUBLIC -Wl,--dynamicbase -Wl,--nxcompat -Wl,--high-entropy-va)
++   else()
+    target_link_libraries(vpinball PUBLIC
+       bgfx
+       bimg_encode
+@@ -955,11 +1001,6 @@ elseif(PLATFORM STREQUAL "ios" OR PLATFORM STREQUAL "ios-simulator" OR PLATFORM
+       UpscaleDMDPlugin
+       $<$<BOOL:${ENABLE_XR}>:openxr_loader>
+    )
+-
+-   if(PLATFORM STREQUAL "windows" OR PLATFORM STREQUAL "windows-mingw")
+-      target_link_libraries(vpinball PUBLIC
+-         BAMPlugin
+-      )
+    endif()
+ 
+    if(PLATFORM STREQUAL "ios" OR PLATFORM STREQUAL "ios-simulator")
+@@ -995,6 +1036,8 @@ elseif(PLATFORM STREQUAL "ios" OR PLATFORM STREQUAL "ios-simulator" OR PLATFORM
+          dl
+          pthread
+       )
++   elseif(PLATFORM STREQUAL "windows-mingw")
++      # RUNTIME_LIBS_DIR is staged with the library by the host's packaging (tools/stage-package-windows.sh)
+    elseif(PLATFORM STREQUAL "android")
+       target_link_libraries(vpinball PUBLIC
+          android
