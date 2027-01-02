@@ -18,12 +18,19 @@ jobs:
     defaults:
       run:
         shell: 'C:\msys64\usr\bin\bash.exe -leo pipefail {0}'
+        # short path (junction to the workspace, made below): the dependencies' object files exceed MAX_PATH under D:\a\<repo>\<repo>
+        working-directory: 'C:\w'
     steps:
       - name: Keep line endings as committed (patches are applied with git apply)
         shell: bash
+        working-directory: ${{ github.workspace }}
         run: git config --global core.autocrlf false
       - uses: actions/checkout@v4
         with: { submodules: recursive }
+      - name: Short path for the build
+        shell: cmd
+        working-directory: ${{ github.workspace }}
+        run: mklink /J C:\w "%GITHUB_WORKSPACE%"
       - name: MSYS2 packages
         run: |
           pacman -S --noconfirm --needed make diffutils nasm bison git autoconf automake libtool zip unzip \
