@@ -1,0 +1,33 @@
+diff --git a/lib/include/vpinball/VPinballLib_C.h b/lib/include/vpinball/VPinballLib_C.h
+index 241747989..48f88a8d5 100644
+--- a/lib/include/vpinball/VPinballLib_C.h
++++ b/lib/include/vpinball/VPinballLib_C.h
+@@ -64,6 +64,10 @@ VPINBALLAPI void VPinballSetHint(const char* pName, const char* pValue);
+ VPINBALLAPI VPINBALL_STATUS VPinballAppInit();
+ VPINBALLAPI void VPinballAppIterate();
+ 
++// Releases the windows and the video subsystem kept alive between plays. Call on the thread that calls VPinballAppInit/Iterate, when no table is
++// playing (after VPinballStop has completed). A later VPinballPlay creates them again.
++VPINBALLAPI void VPinballAppShutdown();
++
+ // Settings
+ 
+ VPINBALLAPI int VPinballLoadValueInt(const char* pSectionName, const char* pKey, int defaultValue);
+diff --git a/lib/src/VPinballLib_C.cpp b/lib/src/VPinballLib_C.cpp
+index 4fd4b03c7..e7a4ed340 100644
+--- a/lib/src/VPinballLib_C.cpp
++++ b/lib/src/VPinballLib_C.cpp
+@@ -41,6 +41,13 @@ VPINBALLAPI VPINBALL_STATUS VPinballAppInit()
+    return VPinballLib::VPinballLib::Instance().AppInit(0, nullptr) ? VPINBALL_STATUS_SUCCESS : VPINBALL_STATUS_FAILURE;
+ }
+ 
++VPINBALLAPI void VPinballAppShutdown()
++{
++   // Destroys the windows VPX keeps between plays (and quits SDL video). Without this they live until process exit, where their
++   // destructor waits for the SDL main thread and deadlocks when the process is not exiting from it.
++   VPX::Window::ShutdownSharedWindows();
++}
++
+ VPINBALLAPI void VPinballAppIterate()
+ {
+    // Runs SDL_RunOnMainThread callbacks (table load hands the player creation over to the main thread)

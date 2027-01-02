@@ -64,6 +64,12 @@ and reads that target back, and the hint `VPX_NO_PRESENT=1` makes the desktop re
 Verified with the smoke test (input + audio path + clean 540x960 frame, checked by eye) and 3 load/run/unload cycles in one process
 (`tools/libretro_host_test.cpp`: 0.9 s load, 170-245 real frames per 1500 runs of 2 ms, no crash, RESULT PASS).
 
+### 0010-add-vpinballappshutdown.patch
+`VPinballAppShutdown()` calls `VPX::Window::ShutdownSharedWindows()`. VPX keeps its windows between plays and destroys them only when the
+app object dies; in a host process they were destroyed at exit, where `~Window` waits on the SDL main thread and deadlocks (found when the
+RetroXR test suite never exited after the test finished: gdb showed `exit` -> `VPX::Window::~Window` -> `SDL_RunOnMainThread`). The core calls it on unload,
+so no window or video subsystem outlives the content. Verified: 3 load/unload cycles in `libretro_host_test` (process exits), and 2 rounds in RetroXR.
+
 ## Core status (src/libretro.cpp)
 The core dlopens `<core dir>/vpinball/libvpinball.so` (`tools/stage-package.sh` builds that layout), uses `RTLD_DEEPBIND`
 (RetroArch links SDL2, whose `SDL_*` symbols would otherwise capture libvpinball's SDL3 calls), puts VPX preferences under the

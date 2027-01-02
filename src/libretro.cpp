@@ -1,7 +1,7 @@
 // license:GPLv3+
 // vpinball-libretro: Libretro core hosting Visual Pinball X (libvpinball).
 //
-// VPX is loaded at runtime from <core dir>/vpinball/ (libvpinball.so, its runtime libraries, assets/, scripts/, docs/).
+// VPX is loaded at runtime from <core dir>/vpinball/ or <system dir>/vpinball/ (libvpinball.so, its runtime libraries, assets/, scripts/, docs/).
 // The core owns no VPX code: it drives libvpinball through its C API (see patches/ for the upstream changes it relies on).
 // Current rendering path: VPX renders into a hidden window and the playfield is read back to CPU memory
 // (VPinballCaptureFrame), which is the portable baseline for standard frontends.
@@ -41,6 +41,7 @@ struct Engine {
   void *handle = nullptr;
   int (*appInit)() = nullptr;
   void (*appIterate)() = nullptr;
+  void (*appShutdown)() = nullptr; // optional: older libvpinball builds lack it
   void (*init)(EventCb, RumbleCb) = nullptr;
   void (*setHint)(const char *, const char *) = nullptr;
   void (*saveInt)(const char *, const char *, int) = nullptr;
@@ -150,6 +151,7 @@ bool load_engine(const std::filesystem::path &dir) {
     engine = Engine{};
     return false;
   }
+  engine.appShutdown = reinterpret_cast<void (*)()>(dlsym(engine.handle, "VPinballAppShutdown")); // optional
   return true;
 }
 
@@ -323,9 +325,19 @@ RETRO_API bool retro_load_game(const retro_game_info *g) {
       {0, 0, 0, 0, nullptr}};
   env_cb(RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS, (void *)desc);
 
-  // Where the engine lives: <core dir>/vpinball, or VPX_LIBRETRO_ENGINE_DIR (development)
+  // Where the engine lives (the folder holding libvpinball.so): VPX_LIBRETRO_ENGINE_DIR (development), else beside the core,
+  // else in the frontend's system directory (<system>/vpinball, or <system> itself). The last one matters because some
+  // frontends (RetroXR) run a copy of the core from a temporary folder.
   std::filesystem::path engine_dir = core_dir() / "vpinball";
-  if (const char *e = getenv("VPX_LIBRETRO_ENGINE_DIR")) engine_dir = e;
+  if (const char *e = getenv("VPX_LIBRETRO_ENGINE_DIR")) {
+    engine_dir = e;
+  } else if (!std::filesystem::exists(engine_dir / "libvpinball.so")) {
+    const char *sys = nullptr;
+    if (env_cb(RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY, &sys) && sys && *sys) {
+      for (const auto &c : {std::filesystem::path(sys) / "vpinball", std::filesystem::path(sys)})
+        if (std::filesystem::exists(c / "libvpinball.so")) { engine_dir = c; break; }
+    }
+  }
 
   // Preferences (ini, nvram, ...) go under the frontend's save directory, not the user's data home
   const char *save_dir = nullptr;
@@ -406,6 +418,7 @@ RETRO_API void retro_unload_game(void) {
     if (player_closed && i > 200) break;
   }
   engine.setAudioCallback(nullptr, nullptr);
+  if (engine.appShutdown) engine.appShutdown(); // the windows VPX keeps between plays would otherwise outlive the content
   // libvpinball stays loaded on purpose: SDL, BGFX and VPX keep process-wide state that cannot be torn down; a later
   // load_game only needs VPinballPlay again.
 }
