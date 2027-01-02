@@ -25,7 +25,7 @@ index 48f88a8d5..22c071b4e 100644
  #else
  #define VPINBALLAPI extern "C" __attribute__((visibility("default")))
 diff --git a/make/CMakeLists_app.txt b/make/CMakeLists_app.txt
-index 4e922dffd..b8571114a 100644
+index 4e922dffd..7be362a5e 100644
 --- a/make/CMakeLists_app.txt
 +++ b/make/CMakeLists_app.txt
 @@ -394,7 +394,7 @@ if(PLATFORM STREQUAL "windows")
@@ -37,7 +37,7 @@ index 4e922dffd..b8571114a 100644
     set_source_files_properties(
        third-party/include/miniz/miniz.c PROPERTIES LANGUAGE CXX
     )
-@@ -834,10 +834,17 @@ elseif(PLATFORM STREQUAL "linux" AND NOT BUILD_LIBVPINBALL)
+@@ -834,10 +834,19 @@ elseif(PLATFORM STREQUAL "linux" AND NOT BUILD_LIBVPINBALL)
  
  # iOS and Android libvpinball build
  
@@ -49,6 +49,8 @@ index 4e922dffd..b8571114a 100644
 +   if(PLATFORM STREQUAL "windows-mingw")
 +      # libvpinball.dll (MinGW/UCRT64, like the platform's former standalone player): miniz is C compiled as C++, as for the player
 +      set_source_files_properties(third-party/include/miniz/miniz.c PROPERTIES LANGUAGE CXX)
++      # the player's WinMain/main is not wanted in a library (and its console code needs the Win32 headers, not the wine ones)
++      list(REMOVE_ITEM VPINBALL_SOURCES src/core/main.cpp)
 +      enable_language(RC)
 +      # UTF-8 process code page: the manifest of a DLL is ignored, VPX needs the host to set it (see the core); nothing embedded here
 +   endif()
@@ -56,7 +58,7 @@ index 4e922dffd..b8571114a 100644
     if(PLATFORM STREQUAL "ios" OR PLATFORM STREQUAL "ios-simulator")
        list(APPEND VPINBALL_SOURCES
           lib/src/VPinballLib_iOS.h
-@@ -860,6 +867,7 @@ elseif(PLATFORM STREQUAL "ios" OR PLATFORM STREQUAL "ios-simulator" OR PLATFORM
+@@ -860,6 +869,7 @@ elseif(PLATFORM STREQUAL "ios" OR PLATFORM STREQUAL "ios-simulator" OR PLATFORM
        ${CMAKE_SOURCE_DIR}
        ${CMAKE_SOURCE_DIR}/third-party/include/libwinevbs/atl/include
        ${CMAKE_SOURCE_DIR}/third-party/include/libwinevbs/wine/include
@@ -64,7 +66,7 @@ index 4e922dffd..b8571114a 100644
        src
        plugins
     )
-@@ -871,8 +879,11 @@ elseif(PLATFORM STREQUAL "ios" OR PLATFORM STREQUAL "ios-simulator" OR PLATFORM
+@@ -871,8 +881,11 @@ elseif(PLATFORM STREQUAL "ios" OR PLATFORM STREQUAL "ios-simulator" OR PLATFORM
        __STANDALONE__
  
        __LIBWINEVBS__
@@ -77,7 +79,7 @@ index 4e922dffd..b8571114a 100644
  
        ENABLE_BGFX
        $<$<BOOL:${ENABLE_XR}>:ENABLE_XR>
-@@ -882,6 +893,7 @@ elseif(PLATFORM STREQUAL "ios" OR PLATFORM STREQUAL "ios-simulator" OR PLATFORM
+@@ -882,6 +895,7 @@ elseif(PLATFORM STREQUAL "ios" OR PLATFORM STREQUAL "ios-simulator" OR PLATFORM
     target_compile_options(vpinball PUBLIC
        -Wno-inconsistent-missing-override
        -Wno-missing-exception-spec
@@ -85,7 +87,7 @@ index 4e922dffd..b8571114a 100644
        $<$<OR:$<CXX_COMPILER_ID:Clang>,$<CXX_COMPILER_ID:AppleClang>>:
           -fdenormal-fp-math=preserve-sign
           -freciprocal-math
-@@ -905,6 +917,40 @@ elseif(PLATFORM STREQUAL "ios" OR PLATFORM STREQUAL "ios-simulator" OR PLATFORM
+@@ -905,6 +919,40 @@ elseif(PLATFORM STREQUAL "ios" OR PLATFORM STREQUAL "ios-simulator" OR PLATFORM
        "${RUNTIME_LIBS_DIR}"
     )
  
@@ -126,7 +128,7 @@ index 4e922dffd..b8571114a 100644
     target_link_libraries(vpinball PUBLIC
        bgfx
        bimg_encode
-@@ -955,11 +1001,6 @@ elseif(PLATFORM STREQUAL "ios" OR PLATFORM STREQUAL "ios-simulator" OR PLATFORM
+@@ -955,11 +1003,6 @@ elseif(PLATFORM STREQUAL "ios" OR PLATFORM STREQUAL "ios-simulator" OR PLATFORM
        UpscaleDMDPlugin
        $<$<BOOL:${ENABLE_XR}>:openxr_loader>
     )
@@ -138,7 +140,7 @@ index 4e922dffd..b8571114a 100644
     endif()
  
     if(PLATFORM STREQUAL "ios" OR PLATFORM STREQUAL "ios-simulator")
-@@ -995,6 +1036,8 @@ elseif(PLATFORM STREQUAL "ios" OR PLATFORM STREQUAL "ios-simulator" OR PLATFORM
+@@ -995,6 +1038,8 @@ elseif(PLATFORM STREQUAL "ios" OR PLATFORM STREQUAL "ios-simulator" OR PLATFORM
           dl
           pthread
        )

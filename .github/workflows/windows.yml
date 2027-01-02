@@ -68,7 +68,7 @@ jobs:
           cd third-party/vpinball
           cmake -S . -B build/lib -G Ninja -DCMAKE_BUILD_TYPE=Release -DRENDERER=BGFX -DPLATFORM=windows-mingw -DARCH=x64 \
             -DBUILD_LIBVPINBALL=ON -DENABLE_XR=OFF
-          cmake --build build/lib -j"$(nproc)"
+          cmake --build build/lib -j"$(nproc)" -- -k 0
       - name: Core
         run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_HOST_TEST=ON && cmake --build build -j"$(nproc)"
       - name: Exported symbols
