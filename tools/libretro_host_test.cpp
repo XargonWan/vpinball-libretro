@@ -39,6 +39,9 @@ static bool env_cb(unsigned cmd, void *data) {
 static unsigned last_w, last_h;
 static std::vector<uint32_t> last_frame;
 static int16_t audio_peak = 0;
+struct Event { int at, hold; unsigned bit; };
+static std::vector<Event> sequence; // VPX_TEST_SEQ="<run>:<button>:<runs held>,..." e.g. "120:select:5,160:start:5,300:l:30"
+static std::vector<int> dump_at;    // VPX_TEST_DUMP_AT="300,900" with VPX_TEST_DUMP_DIR: frames written as <dir>/frame-<run>.ppm
 static unsigned pad_mask = 0; // RETRO_DEVICE_ID_JOYPAD_* bits held by the test
 static void video_cb(const void *data, unsigned w, unsigned h, size_t pitch) {
   (data ? frames_real : frames_dup)++;
@@ -71,8 +74,21 @@ template <typename T> static T must(void *lib, const char *name) {
   return f;
 }
 
+static unsigned button_bit(const std::string &n) {
+  static const std::pair<const char *, unsigned> names[] = {{"b", RETRO_DEVICE_ID_JOYPAD_B}, {"y", RETRO_DEVICE_ID_JOYPAD_Y}, {"select", RETRO_DEVICE_ID_JOYPAD_SELECT},
+    {"start", RETRO_DEVICE_ID_JOYPAD_START}, {"up", RETRO_DEVICE_ID_JOYPAD_UP}, {"down", RETRO_DEVICE_ID_JOYPAD_DOWN}, {"left", RETRO_DEVICE_ID_JOYPAD_LEFT},
+    {"right", RETRO_DEVICE_ID_JOYPAD_RIGHT}, {"a", RETRO_DEVICE_ID_JOYPAD_A}, {"x", RETRO_DEVICE_ID_JOYPAD_X}, {"l", RETRO_DEVICE_ID_JOYPAD_L},
+    {"r", RETRO_DEVICE_ID_JOYPAD_R}, {"l2", RETRO_DEVICE_ID_JOYPAD_L2}, {"r2", RETRO_DEVICE_ID_JOYPAD_R2}};
+  for (auto &e : names) if (n == e.first) return e.second;
+  fprintf(stderr, "unknown button %s\n", n.c_str()); exit(2);
+}
+static std::vector<std::string> split(const std::string &s, char c) { std::vector<std::string> o; size_t a = 0, b; while ((b = s.find(c, a)) != std::string::npos) { o.push_back(s.substr(a, b - a)); a = b + 1; } o.push_back(s.substr(a)); return o; }
+
 int main(int argc, char **argv) {
+  if (const char *q = getenv("VPX_TEST_SEQ")) for (auto &t : split(q, ',')) { auto f = split(t, ':'); if (f.size() == 3) sequence.push_back({atoi(f[0].c_str()), atoi(f[2].c_str()), button_bit(f[1])}); }
+  if (const char *q = getenv("VPX_TEST_DUMP_AT")) for (auto &t : split(q, ',')) dump_at.push_back(atoi(t.c_str()));
   if (argc < 3) { fprintf(stderr, "usage: %s core.so content [cycles] [frames] [save_dir]\n", argv[0]); return 2; }
+  const int sleep_ms = getenv("VPX_TEST_SLEEP_MS") ? atoi(getenv("VPX_TEST_SLEEP_MS")) : 2; // 16: about real time
   const int cycles = argc > 3 ? atoi(argv[3]) : 3;
   const int frames = argc > 4 ? atoi(argv[4]) : 1500;
   if (argc > 5) save_dir = argv[5];
@@ -109,8 +125,10 @@ int main(int argc, char **argv) {
         if (i == frames / 3 - 1) before = last_frame;
         if (i == frames / 2 - 1) during = last_frame;
       }
+      if (!sequence.empty()) { pad_mask = 0; for (auto &e : sequence) if (i >= e.at && i < e.at + e.hold) pad_mask |= 1u << e.bit; }
       run();
-      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+      if (std::find(dump_at.begin(), dump_at.end(), i) != dump_at.end() && getenv("VPX_TEST_DUMP_DIR")) write_ppm((std::string(getenv("VPX_TEST_DUMP_DIR")) + "/frame-" + std::to_string(i) + ".ppm").c_str());
+      std::this_thread::sleep_for(std::chrono::milliseconds(sleep_ms));
     }
     pad_mask = 0;
     if (press && before.size() == during.size() && !before.empty()) {
