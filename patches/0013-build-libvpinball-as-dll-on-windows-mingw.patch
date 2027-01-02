@@ -12,7 +12,7 @@ index 5266e1648..0b8970d73 100644
  
  option(POST_BUILD_COPY_EXT_LIBS "Copy external libraries to build directory" ON)
 diff --git a/lib/include/vpinball/VPinballLib_C.h b/lib/include/vpinball/VPinballLib_C.h
-index 48f88a8d5..22c071b4e 100644
+index 7127822ca..44f27aa3b 100644
 --- a/lib/include/vpinball/VPinballLib_C.h
 +++ b/lib/include/vpinball/VPinballLib_C.h
 @@ -2,7 +2,7 @@
@@ -25,10 +25,19 @@ index 48f88a8d5..22c071b4e 100644
  #else
  #define VPINBALLAPI extern "C" __attribute__((visibility("default")))
 diff --git a/lib/src/WebServer.cpp b/lib/src/WebServer.cpp
-index 86ef5d8df..e376fe6c8 100644
+index 86ef5d8df..c63626e38 100644
 --- a/lib/src/WebServer.cpp
 +++ b/lib/src/WebServer.cpp
-@@ -23,6 +23,17 @@
+@@ -16,13 +16,26 @@
+ #include <chrono>
+ #include <sstream>
+ #include <iomanip>
++#ifndef _WIN32
+ #include <ifaddrs.h>
++#endif
+ #include <filesystem>
+ #include <map>
+ #include <algorithm>
  
  using json = nlohmann::json;
  
@@ -46,7 +55,7 @@ index 86ef5d8df..e376fe6c8 100644
  namespace {
     constexpr const char* HEADER_JSON = "Content-Type: application/json\r\n";
  
-@@ -755,3 +766,4 @@ std::filesystem::path WebServer::BuildTablePath(const char* relativePath)
+@@ -755,3 +768,4 @@ std::filesystem::path WebServer::BuildTablePath(const char* relativePath)
     return g_app->m_fileLocator.GetAppPath(FileLocator::AppSubFolder::Tables) / relativePath;
  }
  

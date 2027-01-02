@@ -70,7 +70,7 @@ app object dies; in a host process they were destroyed at exit, where `~Window` 
 RetroXR test suite never exited after the test finished: gdb showed `exit` -> `VPX::Window::~Window` -> `SDL_RunOnMainThread`). The core calls it on unload,
 so no window or video subsystem outlives the content. Verified: 3 load/unload cycles in `libretro_host_test` (process exits), and 2 rounds in RetroXR.
 
-### 0011-build-libvpinball-as-dll-on-windows-mingw.patch
+### 0013-build-libvpinball-as-dll-on-windows-mingw.patch
 `BUILD_LIBVPINBALL` also for `-DPLATFORM=windows-mingw -DARCH=x64` (MSYS2 UCRT64, GCC): `vpinball.dll` from the same library target as Linux, plugins static.
 Toolchain choice: MinGW/UCRT64, not MSVC. The library target is the mobile/Linux one (GCC-style flags, static plugins, `VPX_LIB_SOURCES`); the MSVC `windows` platform
 only has the editor / standalone player targets, and its dependencies (`platforms/windows-x64/external.sh`) are MSVC static libs. `windows-mingw-x64/external.sh` builds
@@ -98,4 +98,10 @@ Input: the core maps the pad to those keys (`push_input`); that mapping is not e
 6. Input injection via InputManager.
 7. Configurable root/prefs/PinMAME paths.
 8. Synchronous table load/unload.
-0011-build-libvpinball-as-dll-on-windows-mingw.patch
+
+### 0012-add-vpinballcaptureframes-ancillary-displays.patch
+`VPinballSetAncillaryCapture(window, w, h)` (before `VPinballPlay`) makes an ancillary output (1 backglass, 2 score view, 3 topper) an offscreen
+capture output, the others being disabled; `VPinballCaptureFrames(mask, cb, user)` reads the chosen windows back in one batch and calls
+`cb(window, rgba, w, h, user)` per window. The host frame sink of `RenderDevice` now also gets the request's name, which carries the window.
+- Verified: backglass frames arrive (`docs/sections.md`). Not verified: content in the ancillary displays (no test table has any), score view and topper frames.
+
