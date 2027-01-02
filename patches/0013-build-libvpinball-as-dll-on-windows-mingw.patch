@@ -71,7 +71,7 @@ index 86ef5d8df..c63626e38 100644
  
 +#endif // !_WIN32
 diff --git a/make/CMakeLists_app.txt b/make/CMakeLists_app.txt
-index 4e922dffd..7be362a5e 100644
+index 4e922dffd..ec809f19e 100644
 --- a/make/CMakeLists_app.txt
 +++ b/make/CMakeLists_app.txt
 @@ -394,7 +394,7 @@ if(PLATFORM STREQUAL "windows")
@@ -133,7 +133,7 @@ index 4e922dffd..7be362a5e 100644
        $<$<OR:$<CXX_COMPILER_ID:Clang>,$<CXX_COMPILER_ID:AppleClang>>:
           -fdenormal-fp-math=preserve-sign
           -freciprocal-math
-@@ -905,6 +919,40 @@ elseif(PLATFORM STREQUAL "ios" OR PLATFORM STREQUAL "ios-simulator" OR PLATFORM
+@@ -905,6 +919,45 @@ elseif(PLATFORM STREQUAL "ios" OR PLATFORM STREQUAL "ios-simulator" OR PLATFORM
        "${RUNTIME_LIBS_DIR}"
     )
  
@@ -168,13 +168,18 @@ index 4e922dffd..7be362a5e 100644
 +         UpscaleDMDPlugin
 +         ws2_32 iphlpapi winmm imm32 version setupapi ole32 oleaut32 uuid
 +      )
++      # static plugins (FlexDMD) link "SDL3" / "SDL3_image": on this platform the import libraries carry the 64 suffix
++      add_library(SDL3 INTERFACE)
++      target_link_libraries(SDL3 INTERFACE SDL364)
++      add_library(SDL3_image INTERFACE)
++      target_link_libraries(SDL3_image INTERFACE SDL3_image64)
 +      set_target_properties(vpinball PROPERTIES PREFIX "")
 +      target_link_options(vpinball PUBLIC -Wl,--dynamicbase -Wl,--nxcompat -Wl,--high-entropy-va)
 +   else()
     target_link_libraries(vpinball PUBLIC
        bgfx
        bimg_encode
-@@ -955,11 +1003,6 @@ elseif(PLATFORM STREQUAL "ios" OR PLATFORM STREQUAL "ios-simulator" OR PLATFORM
+@@ -955,11 +1008,6 @@ elseif(PLATFORM STREQUAL "ios" OR PLATFORM STREQUAL "ios-simulator" OR PLATFORM
        UpscaleDMDPlugin
        $<$<BOOL:${ENABLE_XR}>:openxr_loader>
     )
@@ -186,7 +191,7 @@ index 4e922dffd..7be362a5e 100644
     endif()
  
     if(PLATFORM STREQUAL "ios" OR PLATFORM STREQUAL "ios-simulator")
-@@ -995,6 +1038,8 @@ elseif(PLATFORM STREQUAL "ios" OR PLATFORM STREQUAL "ios-simulator" OR PLATFORM
+@@ -995,6 +1043,8 @@ elseif(PLATFORM STREQUAL "ios" OR PLATFORM STREQUAL "ios-simulator" OR PLATFORM
           dl
           pthread
        )
