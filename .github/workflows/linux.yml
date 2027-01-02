@@ -1,0 +1,28 @@
+# UNTESTED on GitHub runners: the same steps were run by hand on Fedora. Dependency build takes a long time, hence the cache.
+name: linux-x64
+on: [push, pull_request]
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with: { submodules: recursive }
+      - name: System packages
+        run: sudo apt-get update && sudo apt-get install -y build-essential cmake ninja-build pkg-config autoconf automake libtool nasm yasm libgl1-mesa-dev libwayland-dev libx11-dev libxext-dev libasound2-dev libpulse-dev libdrm-dev libgbm-dev libudev-dev
+      - uses: actions/cache@v4
+        with:
+          path: third-party/vpinball/third-party
+          key: vpx-deps-${{ hashFiles('third-party/vpinball/platforms/linux-x64/external.sh', 'third-party/vpinball/platforms/config.sh') }}
+      - name: Apply patches
+        run: for p in patches/*.patch; do git -C third-party/vpinball apply "$(pwd)/$p"; done
+      - name: VPX dependencies
+        run: cd third-party/vpinball && ./platforms/linux-x64/external.sh
+      - name: libvpinball
+        run: |
+          cd third-party/vpinball
+          cmake -S . -B build/lib -DCMAKE_BUILD_TYPE=Release -DBUILD_LIBVPINBALL=ON
+          cmake --build build/lib -j"$(nproc)"
+      - name: Core
+        run: cmake -S . -B build && cmake --build build -j"$(nproc)"
+      - uses: actions/upload-artifact@v4
+        with: { name: vpinball_libretro-linux-x64, path: build/vpinball_libretro.so }

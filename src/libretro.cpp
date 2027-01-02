@@ -59,7 +59,18 @@ retro_input_poll_t input_poll_cb;
 retro_input_state_t input_state_cb;
 retro_log_printf_t log_cb;
 
-constexpr unsigned VIEW_W = 540, VIEW_H = 960;
+unsigned VIEW_W = 540, VIEW_H = 960; // set from the core option at load time
+
+// Core options (applied when content is loaded)
+void read_options() {
+  retro_variable v{"vpinball_view_size", nullptr};
+  unsigned w = 540, h = 960;
+  if (env_cb && env_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &v) && v.value) {
+    unsigned a = 0, b = 0;
+    if (sscanf(v.value, "%ux%u", &a, &b) == 2 && a >= 320 && b >= 240 && a <= 4096 && b <= 4096) { w = a; h = b; }
+  }
+  VIEW_W = w; VIEW_H = h;
+}
 
 std::atomic<bool> player_ready{false}, player_failed{false}, player_closed{false};
 std::atomic<bool> capture_pending{false};
@@ -260,6 +271,10 @@ RETRO_API void retro_set_environment(retro_environment_t cb) {
   env_cb = cb;
   bool no_game = false;
   cb(RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME, &no_game);
+  static const retro_variable vars[] = {
+      {"vpinball_view_size", "View size (restart content to apply); 540x960|720x1280|1080x1920|960x540|1280x720|1920x1080"},
+      {nullptr, nullptr}};
+  cb(RETRO_ENVIRONMENT_SET_VARIABLES, const_cast<retro_variable *>(vars));
   retro_log_callback l;
   if (cb(RETRO_ENVIRONMENT_GET_LOG_INTERFACE, &l)) log_cb = l.log;
 }
@@ -275,7 +290,7 @@ RETRO_API void retro_deinit(void) {}
 RETRO_API void retro_get_system_info(retro_system_info *i) {
   std::memset(i, 0, sizeof(*i));
   i->library_name = "Visual Pinball X";
-  i->library_version = "0.0.2 (vpx " VPX_REVISION ")";
+  i->library_version = "0.0.3 (vpx " VPX_REVISION ")";
   i->valid_extensions = "vpx";
   i->need_fullpath = true; // tables come with side files
   i->block_extract = true;
@@ -290,6 +305,7 @@ RETRO_API void retro_reset(void) {}
 
 RETRO_API bool retro_load_game(const retro_game_info *g) {
   if (!g || !g->path) return false;
+  read_options();
   retro_pixel_format f = RETRO_PIXEL_FORMAT_XRGB8888;
   if (!env_cb(RETRO_ENVIRONMENT_SET_PIXEL_FORMAT, &f)) return false;
 

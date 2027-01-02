@@ -21,12 +21,20 @@ static bool env_cb(unsigned cmd, void *data) {
   case RETRO_ENVIRONMENT_SET_PIXEL_FORMAT: return *static_cast<retro_pixel_format *>(data) == RETRO_PIXEL_FORMAT_XRGB8888;
   case RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY:
   case RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY: *static_cast<const char **>(data) = save_dir.c_str(); return true;
+  case RETRO_ENVIRONMENT_GET_VARIABLE: {
+    auto *v = static_cast<retro_variable *>(data);
+    const char *o = getenv("VPX_TEST_VIEW");
+    if (o && !strcmp(v->key, "vpinball_view_size")) { v->value = o; return true; }
+    return false;
+  }
+  case RETRO_ENVIRONMENT_SET_VARIABLES:
   case RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS:
   case RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME: return true;
   default: return false;
   }
 }
-static void video_cb(const void *data, unsigned, unsigned, size_t) { (data ? frames_real : frames_dup)++; }
+static unsigned last_w, last_h;
+static void video_cb(const void *data, unsigned w, unsigned h, size_t) { (data ? frames_real : frames_dup)++; last_w = w; last_h = h; }
 static void audio_sample_cb(int16_t, int16_t) {}
 static size_t audio_batch_cb(const int16_t *, size_t frames) { audio_frames += frames; return frames; }
 static void input_poll_cb() {}
@@ -72,7 +80,7 @@ int main(int argc, char **argv) {
     }
     unload();
     const bool cycle_ok = frames_real > 0;
-    printf("cycle %d: loaded in %.1fs, %d runs: %u real frames, %u duplicates, %u audio frames -> %s\n", c, load_s, frames, frames_real, frames_dup,
+    printf("cycle %d: %ux%u, loaded in %.1fs, %d runs: %u real frames, %u duplicates, %u audio frames -> %s\n", c, last_w, last_h, load_s, frames, frames_real, frames_dup,
            audio_frames, cycle_ok ? "ok" : "NO FRAME");
     ok = ok && cycle_ok;
   }
