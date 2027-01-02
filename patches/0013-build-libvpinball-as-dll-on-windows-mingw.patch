@@ -1,5 +1,5 @@
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index 5266e1648..0b8970d73 100644
+index 5266e1648..2f1289438 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
 @@ -87,7 +87,7 @@ project(vpinball VERSION "${VERSION_MAJOR}.${VERSION_MINOR}.${VERSION_REV}")
@@ -11,6 +11,16 @@ index 5266e1648..0b8970d73 100644
  message(STATUS "BUILD_APP: ${BUILD_APP}")
  
  option(POST_BUILD_COPY_EXT_LIBS "Copy external libraries to build directory" ON)
+@@ -252,7 +252,8 @@ endif()
+ 
+ # LTO for GCC/Clang Release builds, if supported (MSVC: /GL and /LTCG, set per target).
+ # Not for wasm: emscripten's LTO is untested with this build's flags (-fwasm-exceptions, -pthread)
+-if(NOT MSVC AND NOT PLATFORM STREQUAL "wasm")
++# Not for the MinGW library: the LTO link of the static plugins and the player sources reports duplicate linkonce thunks (CComObject<...>)
++if(NOT MSVC AND NOT PLATFORM STREQUAL "wasm" AND NOT (BUILD_LIBVPINBALL AND PLATFORM STREQUAL "windows-mingw"))
+    include(CheckIPOSupported)
+    check_ipo_supported(RESULT _vpx_lto OUTPUT _vpx_lto_error LANGUAGES C CXX)
+    if(_vpx_lto)
 diff --git a/lib/include/vpinball/VPinballLib_C.h b/lib/include/vpinball/VPinballLib_C.h
 index 7127822ca..44f27aa3b 100644
 --- a/lib/include/vpinball/VPinballLib_C.h
