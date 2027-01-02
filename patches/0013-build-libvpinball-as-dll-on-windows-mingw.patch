@@ -71,7 +71,7 @@ index 86ef5d8df..c63626e38 100644
  
 +#endif // !_WIN32
 diff --git a/make/CMakeLists_app.txt b/make/CMakeLists_app.txt
-index 4e922dffd..ec809f19e 100644
+index 4e922dffd..bd2aa974f 100644
 --- a/make/CMakeLists_app.txt
 +++ b/make/CMakeLists_app.txt
 @@ -394,7 +394,7 @@ if(PLATFORM STREQUAL "windows")
@@ -133,7 +133,7 @@ index 4e922dffd..ec809f19e 100644
        $<$<OR:$<CXX_COMPILER_ID:Clang>,$<CXX_COMPILER_ID:AppleClang>>:
           -fdenormal-fp-math=preserve-sign
           -freciprocal-math
-@@ -905,6 +919,45 @@ elseif(PLATFORM STREQUAL "ios" OR PLATFORM STREQUAL "ios-simulator" OR PLATFORM
+@@ -905,6 +919,46 @@ elseif(PLATFORM STREQUAL "ios" OR PLATFORM STREQUAL "ios-simulator" OR PLATFORM
        "${RUNTIME_LIBS_DIR}"
     )
  
@@ -141,14 +141,7 @@ index 4e922dffd..ec809f19e 100644
 +      # MinGW: libraries carry the x64 suffix of the platform's external.sh (BGFX static, the rest import libraries of DLLs
 +      # that ship next to vpinball.dll); plugins are linked statically, see BUILD_LIBVPINBALL
 +      target_link_libraries(vpinball PUBLIC
-+         bgfx64 bimg64 bimg_encode64 bx64
-+         SDL364 SDL3_image64 SDL3_ttf64
-+         freeimage64
-+         pinmame64 altsound64 zedmd64 serum64 dmdutil64 pupdmd64 vni64 dof64
-+         avcodec64 avformat64 avutil64 swresample64 swscale64
-+         winevbs64
-+         opusfile opus ogg spatialaudio mysofa z
-+         backtrace dbghelp
++         # static plugins first: their references to the libraries below are resolved in order
 +         AltSoundPlugin
 +         AlphaDMDPlugin
 +         B2SPlugin
@@ -166,6 +159,14 @@ index 4e922dffd..ec809f19e 100644
 +         VNIPlugin
 +         WMPPlugin
 +         UpscaleDMDPlugin
++         bgfx64 bimg64 bimg_encode64 bx64
++         SDL364 SDL3_image64 SDL3_ttf64
++         freeimage64
++         pinmame64 altsound64 zedmd64 serum64 dmdutil64 pupdmd64 vni64 dof64
++         avcodec64 avformat64 avutil64 swresample64 swscale64
++         winevbs64
++         opusfile opus ogg spatialaudio mysofa z
++         backtrace dbghelp
 +         ws2_32 iphlpapi winmm imm32 version setupapi ole32 oleaut32 uuid
 +      )
 +      # static plugins (FlexDMD) link "SDL3" / "SDL3_image": on this platform the import libraries carry the 64 suffix
@@ -179,7 +180,7 @@ index 4e922dffd..ec809f19e 100644
     target_link_libraries(vpinball PUBLIC
        bgfx
        bimg_encode
-@@ -955,11 +1008,6 @@ elseif(PLATFORM STREQUAL "ios" OR PLATFORM STREQUAL "ios-simulator" OR PLATFORM
+@@ -955,11 +1009,6 @@ elseif(PLATFORM STREQUAL "ios" OR PLATFORM STREQUAL "ios-simulator" OR PLATFORM
        UpscaleDMDPlugin
        $<$<BOOL:${ENABLE_XR}>:openxr_loader>
     )
@@ -191,7 +192,7 @@ index 4e922dffd..ec809f19e 100644
     endif()
  
     if(PLATFORM STREQUAL "ios" OR PLATFORM STREQUAL "ios-simulator")
-@@ -995,6 +1043,8 @@ elseif(PLATFORM STREQUAL "ios" OR PLATFORM STREQUAL "ios-simulator" OR PLATFORM
+@@ -995,6 +1044,8 @@ elseif(PLATFORM STREQUAL "ios" OR PLATFORM STREQUAL "ios-simulator" OR PLATFORM
           dl
           pthread
        )
