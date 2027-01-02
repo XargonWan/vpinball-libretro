@@ -62,7 +62,7 @@ retro_input_state_t input_state_cb;
 retro_log_printf_t log_cb;
 
 unsigned VIEW_W = 540, VIEW_H = 960; // set from the core option at load time
-bool start_adds_coin = true;          // vpinball_start_adds_coin
+bool start_adds_coin = false;          // vpinball_start_adds_coin
 
 // Core options (applied when content is loaded)
 void read_options() {
@@ -74,7 +74,7 @@ void read_options() {
   }
   VIEW_W = w; VIEW_H = h;
   retro_variable c{"vpinball_start_adds_coin", nullptr};
-  start_adds_coin = !(env_cb && env_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &c) && c.value && std::string(c.value) == "disabled");
+  start_adds_coin = env_cb && env_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &c) && c.value && std::string(c.value) == "enabled";
 }
 
 std::atomic<bool> player_ready{false}, player_failed{false}, player_closed{false};
@@ -280,7 +280,7 @@ RETRO_API void retro_set_environment(retro_environment_t cb) {
   cb(RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME, &no_game);
   static const retro_variable vars[] = {
       {"vpinball_view_size", "View size (restart content to apply); 540x960|720x1280|1080x1920|960x540|1280x720|1920x1080"},
-      {"vpinball_start_adds_coin", "START also adds a credit (tables with PinMAME need one to start); enabled|disabled"},
+      {"vpinball_start_adds_coin", "START also adds a credit (for a frontend with no coin slot); disabled|enabled"},
       {nullptr, nullptr}};
   cb(RETRO_ENVIRONMENT_SET_VARIABLES, const_cast<retro_variable *>(vars));
   retro_log_callback l;
