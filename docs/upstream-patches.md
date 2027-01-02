@@ -76,7 +76,7 @@ Toolchain choice: MinGW/UCRT64, not MSVC. The library target is the mobile/Linux
 only has the editor / standalone player targets, and its dependencies (`platforms/windows-x64/external.sh`) are MSVC static libs. `windows-mingw-x64/external.sh` builds
 everything the library needs (BGFX static, SDL3/FreeImage/FFmpeg/PinMAME/... as DLLs with import libraries, libwinevbs).
 - Link list uses the `*64` names of that platform (`bgfx64`, `SDL364`, `pinmame64`, ...), `WINBOOL=int`, `WIN32_LEAN_AND_MEAN`, `NOMINMAX`, the wine `msvcrt` include dir and no `__WINESRC__`, like the platform's player target; output is `vpinball.dll` (no `lib` prefix); OpenXR is left out (`-DENABLE_XR=OFF`).
-- `WebServer.cpp`: `ifaddrs.h` only off Windows (`GetIPAddress` returns an empty string there); `src/core/main.cpp` (the player's main) is left out of the library sources.
+- `WebServer.cpp`: the companion web server (POSIX: dirent, getifaddrs, gmtime_r) is stubbed out on Windows; `src/core/main.cpp` (the player's main) is left out of the library sources.
 - `VPINBALLAPI` is `dllexport` on `_WIN32` (was `_MSC_VER` only: with GCC it would have been `visibility`, which MinGW ignores).
 - The engine's DLLs (SDL3, FFmpeg, PinMAME, ...) are the ones `external.sh` puts in `third-party/runtime-libs/windows-mingw-x64`; `tools/stage-package-windows.sh` ships them beside `vpinball.dll`.
 - Verified: see `.github/workflows/windows.yml` (builds, exports `VPinball*`, loads the engine and core DLLs without a GPU). NOT verified: rendering/audio/input at runtime on Windows (no Windows GPU available here).
