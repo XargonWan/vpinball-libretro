@@ -24,6 +24,39 @@ index 48f88a8d5..22c071b4e 100644
  #define VPINBALLAPI extern "C" __declspec(dllexport)
  #else
  #define VPINBALLAPI extern "C" __attribute__((visibility("default")))
+diff --git a/lib/src/WebServer.cpp b/lib/src/WebServer.cpp
+index 86ef5d8df..8e887ea7b 100644
+--- a/lib/src/WebServer.cpp
++++ b/lib/src/WebServer.cpp
+@@ -16,7 +16,9 @@
+ #include <chrono>
+ #include <sstream>
+ #include <iomanip>
++#ifndef _WIN32
+ #include <ifaddrs.h>
++#endif
+ #include <filesystem>
+ #include <map>
+ #include <algorithm>
+@@ -706,6 +708,10 @@ void WebServer::BroadcastStatus()
+ 
+ string WebServer::GetIPAddress()
+ {
++#ifdef _WIN32
++   // no getifaddrs on Windows: the address is only informative (the web server is off unless the host starts it)
++   return string();
++#else
+    struct ifaddrs *ifaddr;
+    struct ifaddrs *ifa;
+ 
+@@ -734,6 +740,7 @@ string WebServer::GetIPAddress()
+    freeifaddrs(ifaddr);
+ 
+    return string();
++#endif
+ }
+ 
+ bool WebServer::ValidatePathParameter(struct mg_connection *c, struct mg_http_message* hm, const char* paramName, string& outValue)
 diff --git a/make/CMakeLists_app.txt b/make/CMakeLists_app.txt
 index 4e922dffd..7be362a5e 100644
 --- a/make/CMakeLists_app.txt
