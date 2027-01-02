@@ -36,7 +36,7 @@ jobs:
         run: |
           pacman -S --noconfirm --needed make diffutils nasm bison git autoconf automake libtool zip unzip \
             mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-zlib mingw-w64-ucrt-x86_64-libwinpthread mingw-w64-ucrt-x86_64-libiconv \
-            mingw-w64-ucrt-x86_64-ninja mingw-w64-ucrt-x86_64-cmake mingw-w64-ucrt-x86_64-tools
+            mingw-w64-ucrt-x86_64-ninja mingw-w64-ucrt-x86_64-cmake mingw-w64-ucrt-x86_64-tools mingw-w64-ucrt-x86_64-ccache
       - name: Apply patches
         run: for p in patches/*.patch; do git -C third-party/vpinball apply "$(pwd)/$p"; done
       - name: External cache key
@@ -63,12 +63,28 @@ jobs:
         with:
           path: C:\w\third-party\vpinball\external
           key: windows-mingw-x64-Release-external-${{ env.EXT_HASH }}
+      - name: Restore ccache
+        uses: actions/cache/restore@v4
+        with:
+          path: C:\w\.ccache
+          key: windows-mingw-x64-ccache-${{ github.run_id }}
+          restore-keys: windows-mingw-x64-ccache-
       - name: libvpinball (vpinball.dll)
+        env:
+          CCACHE_DIR: C:/w/.ccache
+          CCACHE_MAXSIZE: 1G
+          CCACHE_BASEDIR: C:/w
         run: |
           cd third-party/vpinball
-          cmake -S . -B build/lib -G Ninja -DCMAKE_BUILD_TYPE=Release -DRENDERER=BGFX -DPLATFORM=windows-mingw -DARCH=x64 \
+          cmake -S . -B build/lib -G Ninja -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_BUILD_TYPE=Release -DRENDERER=BGFX -DPLATFORM=windows-mingw -DARCH=x64 \
             -DBUILD_LIBVPINBALL=ON -DENABLE_XR=OFF
           cmake --build build/lib -j"$(nproc)" -- -k 0
+      - name: Save ccache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: C:\w\.ccache
+          key: windows-mingw-x64-ccache-${{ github.run_id }}
       - name: Core
         run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_HOST_TEST=ON && cmake --build build -j"$(nproc)"
       - name: Exported symbols
