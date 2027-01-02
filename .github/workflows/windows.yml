@@ -21,16 +21,17 @@ jobs:
         # short path (junction to the workspace, made below): the dependencies' object files exceed MAX_PATH under D:\a\<repo>\<repo>
         working-directory: 'C:\w'
     steps:
-      - name: Keep line endings as committed (patches are applied with git apply)
+      # Own clone in a short folder (not actions/checkout): the dependencies' object files exceed MAX_PATH under D:\a\<repo>\<repo>.
+      # Line endings as committed, because the patches are applied with git apply.
+      - name: Clone into C:\w
         shell: bash
         working-directory: ${{ github.workspace }}
-        run: git config --global core.autocrlf false
-      - uses: actions/checkout@v4
-        with: { submodules: recursive }
-      - name: Short path for the build
-        shell: cmd
-        working-directory: ${{ github.workspace }}
-        run: mklink /J C:\w "%GITHUB_WORKSPACE%"
+        run: |
+          git config --global core.autocrlf false
+          git clone --depth 1 --branch "$GITHUB_REF_NAME" "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" /c/w
+          cd /c/w
+          git submodule update --init --depth 1 third-party/vpinball
+          git log -1 --oneline; git -C third-party/vpinball log -1 --oneline
       - name: MSYS2 packages
         run: |
           pacman -S --noconfirm --needed make diffutils nasm bison git autoconf automake libtool zip unzip \
@@ -44,7 +45,7 @@ jobs:
         id: cache
         uses: actions/cache/restore@v4
         with:
-          path: third-party/vpinball/external
+          path: C:\w\third-party\vpinball\external
           key: windows-mingw-x64-Release-external-${{ env.EXT_HASH }}
       - name: VPX dependencies
         run: cd third-party/vpinball && BUILD_TYPE=Release ./platforms/windows-mingw-x64/external.sh
@@ -60,7 +61,7 @@ jobs:
         if: steps.cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
-          path: third-party/vpinball/external
+          path: C:\w\third-party\vpinball\external
           key: windows-mingw-x64-Release-external-${{ env.EXT_HASH }}
       - name: libvpinball (vpinball.dll)
         run: |
@@ -94,7 +95,7 @@ jobs:
           # only the Windows system folders on PATH (not MSYS2's), so DLLs missing from the package show up
           VPX_TEST_ENGINE="$(cygpath -w "$PWD/system/vpinball/vpinball.dll")" PATH="/c/Windows/System32:/c/Windows" ./libretro_host_test.exe "$(cygpath -w "$PWD/vpinball_libretro.dll")"
       - uses: actions/upload-artifact@v4
-        with: { name: vpinball_libretro-windows-x64, path: vpinball_libretro.dll.zip }
+        with: { name: vpinball_libretro-windows-x64, path: C:\w\vpinball_libretro.dll.zip }
       - name: Publish the release (tag pushes only)
         if: startsWith(github.ref, 'refs/tags/v')
         shell: bash
