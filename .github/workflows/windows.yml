@@ -1,0 +1,132 @@
+# Windows x86_64 core: MinGW/UCRT64 (MSYS2), the toolchain of VPX's `windows-mingw` platform (patch 0011).
+# Produces vpinball_libretro.dll.zip = vpinball_libretro.dll (cores/) + system/vpinball/ (vpinball.dll, its DLLs, assets, scripts, docs).
+name: windows-x64
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, feat/windows]
+    tags: ['v*']
+permissions:
+  contents: write # a tag push attaches the asset to its release
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 300
+    env:
+      MSYSTEM: UCRT64
+      CHERE_INVOKING: '1'
+    defaults:
+      run:
+        shell: 'C:\msys64\usr\bin\bash.exe -leo pipefail {0}'
+        # short path (junction to the workspace, made below): the dependencies' object files exceed MAX_PATH under D:\a\<repo>\<repo>
+        working-directory: 'C:\w'
+    steps:
+      # Own clone in a short folder (not actions/checkout): the dependencies' object files exceed MAX_PATH under D:\a\<repo>\<repo>.
+      # Line endings as committed, because the patches are applied with git apply.
+      - name: Clone into C:\w
+        shell: bash
+        working-directory: ${{ github.workspace }}
+        run: |
+          git config --global core.autocrlf false
+          git clone --depth 1 --branch "$GITHUB_REF_NAME" "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" /c/w
+          cd /c/w
+          git submodule update --init --depth 1 third-party/vpinball
+          git log -1 --oneline; git -C third-party/vpinball log -1 --oneline
+      - name: MSYS2 packages
+        run: |
+          pacman -S --noconfirm --needed make diffutils nasm bison git autoconf automake libtool zip unzip \
+            mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-zlib mingw-w64-ucrt-x86_64-libwinpthread mingw-w64-ucrt-x86_64-libiconv \
+            mingw-w64-ucrt-x86_64-ninja mingw-w64-ucrt-x86_64-cmake mingw-w64-ucrt-x86_64-tools mingw-w64-ucrt-x86_64-ccache
+      - name: Apply patches
+        run: for p in patches/*.patch; do git -C third-party/vpinball apply "$(pwd)/$p"; done
+      - name: External cache key
+        run: echo "EXT_HASH=$(cat third-party/vpinball/platforms/config.sh third-party/vpinball/platforms/windows-mingw-x64/external.sh | sha256sum | cut -c1-12)" >> "$GITHUB_ENV"
+      - name: Restore external cache
+        id: cache
+        uses: actions/cache/restore@v4
+        with:
+          path: C:\w\third-party\vpinball\external
+          key: windows-mingw-x64-Release-external-${{ env.EXT_HASH }}
+      - name: VPX dependencies
+        run: cd third-party/vpinball && BUILD_TYPE=Release ./platforms/windows-mingw-x64/external.sh
+      - name: Shrink external cache
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          cd third-party/vpinball
+          find external -type d -name ".git" -exec rm -rf {} + 2>/dev/null || true
+          find external -name "*.tar.gz" -delete 2>/dev/null || true
+          find external \( -name "*.o" -o -name "*.obj" \) -delete 2>/dev/null || true
+          du -sh external
+      - name: Save external cache
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: C:\w\third-party\vpinball\external
+          key: windows-mingw-x64-Release-external-${{ env.EXT_HASH }}
+      - name: Restore ccache
+        uses: actions/cache/restore@v4
+        with:
+          path: C:\w\.ccache
+          key: windows-mingw-x64-ccache-${{ github.run_id }}
+          restore-keys: windows-mingw-x64-ccache-
+      - name: libvpinball (vpinball.dll)
+        env:
+          CCACHE_DIR: C:/w/.ccache
+          CCACHE_MAXSIZE: 1G
+          CCACHE_BASEDIR: C:/w
+        run: |
+          cd third-party/vpinball
+          cmake -S . -B build/lib -G Ninja -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_BUILD_TYPE=Release -DRENDERER=BGFX -DPLATFORM=windows-mingw -DARCH=x64 \
+            -DBUILD_LIBVPINBALL=ON -DENABLE_XR=OFF
+          cmake --build build/lib -j"$(nproc)" -- -k 0
+      - name: Save ccache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: C:\w\.ccache
+          key: windows-mingw-x64-ccache-${{ github.run_id }}
+      - name: Core
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_HOST_TEST=ON && cmake --build build -j"$(nproc)"
+      - name: Exported symbols
+        run: |
+          echo "=== vpinball_libretro.dll"; objdump -p build/vpinball_libretro.dll | grep -E "retro_" | tee /tmp/core-exports.txt
+          echo "=== vpinball.dll"; objdump -p third-party/vpinball/build/lib/vpinball.dll | grep -E "VPinball" | tee /tmp/engine-exports.txt
+          echo "=== DLL dependencies of the core"; objdump -p build/vpinball_libretro.dll | grep "DLL Name"
+          echo "=== DLL dependencies of the engine"; objdump -p third-party/vpinball/build/lib/vpinball.dll | grep "DLL Name"
+          test "$(grep -c retro_ /tmp/core-exports.txt)" -ge 25
+          for f in VPinballAppInit VPinballAppIterate VPinballInit VPinballPlay VPinballStop VPinballCaptureFrame VPinballPushKey VPinballSetAudioCallback VPinballAppShutdown VPinballSetHint VPinballSaveValueInt VPinballSaveValueString; do
+            grep -q "$f" /tmp/engine-exports.txt || { echo "missing export $f"; exit 1; }
+          done
+      - name: Release package
+        run: |
+          tools/stage-package-windows.sh third-party/vpinball/build/lib third-party/vpinball staged
+          tools/make-release-zip.sh staged vpinball_libretro.dll.zip
+          ls -la vpinball_libretro.dll.zip
+          unzip -l vpinball_libretro.dll.zip | head -40
+      - name: 'Smoke test (no GPU: loads the core and the engine from the package layout)'
+        run: |
+          rm -rf unz && mkdir unz && unzip -q vpinball_libretro.dll.zip -d unz
+          cp build/libretro_host_test.exe unz/
+          cd unz
+          # only the Windows system folders on PATH (not MSYS2's), so DLLs missing from the package show up
+          VPX_TEST_ENGINE="$(cygpath -w "$PWD/system/vpinball/vpinball.dll")" PATH="/c/Windows/System32:/c/Windows" ./libretro_host_test.exe "$(cygpath -w "$PWD/vpinball_libretro.dll")"
+      - uses: actions/upload-artifact@v4
+        with: { name: vpinball_libretro-windows-x64, path: C:\w\vpinball_libretro.dll.zip }
+      - name: Publish the release (tag pushes only)
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          vpx=$(git -C third-party/vpinball rev-parse HEAD)
+          cat > notes.md <<NOTES
+          Windows x86_64 core (MinGW/UCRT64) for Visual Pinball X tables, with the VPX engine it embeds.
+
+          - vpinball_libretro.dll.zip: vpinball_libretro.dll (goes to cores/) and system/vpinball/ (the engine; goes to the frontend's system directory). RetroXR's core downloader unpacks it as is.
+          - VPX revision: $vpx, with the patches in patches/ applied (see docs/upstream-patches.md). Corresponding source: this tag plus that revision of https://github.com/vpinball/vpinball.
+          - Licence: GPLv3+, with files of VPX under its legacy licence (LICENSE.vpinball).
+          - PinMAME ROMs are not included: put them in <system>/pinmame/roms/.
+          NOTES
+          sed -i 's/^          //' notes.md
+          gh release create "$GITHUB_REF_NAME" vpinball_libretro.dll.zip --title "$GITHUB_REF_NAME" --notes-file notes.md \
+            || gh release upload "$GITHUB_REF_NAME" vpinball_libretro.dll.zip --clobber

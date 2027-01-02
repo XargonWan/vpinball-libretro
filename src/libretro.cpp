@@ -2,13 +2,24 @@
 // vpinball-libretro: Libretro core hosting Visual Pinball X (libvpinball).
 //
 // VPX is loaded at runtime from <core dir>/vpinball/ or <system dir>/vpinball/ (libvpinball.so, its runtime libraries, assets/, scripts/, docs/).
+// Windows (MinGW/UCRT64): vpinball.dll and its DLLs in the same layout, loaded with LoadLibraryExW; paths are UTF-8 at the API boundary.
 // The core owns no VPX code: it drives libvpinball through its C API (see patches/ for the upstream changes it relies on).
 // Current rendering path: VPX renders into a hidden window and the playfield is read back to CPU memory
 // (VPinballCaptureFrame), which is the portable baseline for standard frontends.
 #include "libretro.h"
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
 #include <dlfcn.h>
 #include <unistd.h>
+#endif
 
 #include <atomic>
 #include <chrono>
@@ -45,6 +56,12 @@ typedef void (*RumbleCb)(float, float, unsigned int);
 typedef void (*FrameCb)(const void *, unsigned int, unsigned int, void *);
 typedef void (*WindowFrameCb)(int, const void *, unsigned int, unsigned int, void *);
 typedef void (*AudioCb)(const void *, unsigned int, unsigned int, unsigned int, int, unsigned int, void *);
+
+#ifdef _WIN32
+constexpr const char *ENGINE_LIB = "vpinball.dll";
+#else
+constexpr const char *ENGINE_LIB = "libvpinball.so";
+#endif
 
 struct Engine {
   void *handle = nullptr;
@@ -132,11 +149,47 @@ void logf(retro_log_level level, const char *fmt, ...) {
 #endif
 }
 
+// Paths cross the libretro/VPX boundary as UTF-8 (POSIX: the native bytes, unchanged)
+std::string path_str(const std::filesystem::path &p) {
+#ifdef _WIN32
+  const auto u = p.u8string();
+  return std::string(reinterpret_cast<const char *>(u.data()), u.size());
+#else
+  return p.string();
+#endif
+}
+std::filesystem::path path_from_utf8(const char *s) {
+#ifdef _WIN32
+  return std::filesystem::path(std::u8string(reinterpret_cast<const char8_t *>(s)));
+#else
+  return std::filesystem::path(s);
+#endif
+}
+
 std::filesystem::path core_dir() {
+#ifdef _WIN32
+  HMODULE self = nullptr;
+  if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, reinterpret_cast<LPCWSTR>(&core_dir), &self)) {
+    std::wstring buf(32768, L'\0');
+    const DWORD n = GetModuleFileNameW(self, buf.data(), DWORD(buf.size()));
+    if (n > 0 && n < buf.size()) return std::filesystem::path(buf.substr(0, n)).parent_path();
+  }
+#else
   Dl_info info;
   if (dladdr(reinterpret_cast<void *>(&core_dir), &info) && info.dli_fname)
     return std::filesystem::path(info.dli_fname).parent_path();
+#endif
   return std::filesystem::current_path();
+}
+
+// Environment for the engine: the process environment, also visible to the Win32 API on Windows (SDL reads it from there)
+void set_env(const char *name, const char *value) {
+#ifdef _WIN32
+  _putenv_s(name, value);
+  SetEnvironmentVariableA(name, value);
+#else
+  setenv(name, value, 1);
+#endif
 }
 
 void on_event(int ev, const char *) {
@@ -203,15 +256,31 @@ void on_window_frame(int window, const void *rgba, unsigned w, unsigned h, void 
 }
 void on_frame(const void *rgba, unsigned w, unsigned h, void *user) { on_window_frame(WIN_PLAYFIELD, rgba, w, h, user); }
 
+void *engine_sym(const char *name) {
+#ifdef _WIN32
+  return reinterpret_cast<void *>(GetProcAddress(static_cast<HMODULE>(engine.handle), name));
+#else
+  return dlsym(engine.handle, name);
+#endif
+}
+
 template <typename T> bool sym(T &dst, const char *name) {
-  dst = reinterpret_cast<T>(dlsym(engine.handle, name));
+  dst = reinterpret_cast<T>(engine_sym(name));
   if (!dst) logf(RETRO_LOG_ERROR, "missing symbol %s in libvpinball", name);
   return dst != nullptr;
 }
 
 bool load_engine(const std::filesystem::path &dir) {
   if (engine.handle) return true;
-  const auto lib = dir / "libvpinball.so";
+  const auto lib = dir / ENGINE_LIB;
+#ifdef _WIN32
+  // The engine's DLLs (SDL3, FFmpeg, PinMAME, ...) sit beside it: search its folder for them
+  engine.handle = LoadLibraryExW(lib.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+  if (!engine.handle) {
+    logf(RETRO_LOG_ERROR, "cannot load %s: error %lu", path_str(lib).c_str(), static_cast<unsigned long>(GetLastError()));
+    return false;
+  }
+#else
   // RTLD_DEEPBIND: the frontend may already have its own SDL (RetroArch links SDL2) whose SDL_* symbols would otherwise
   // capture the calls of libvpinball, which is built against the SDL3 shipped next to it
   engine.handle = dlopen(lib.c_str(), RTLD_NOW | RTLD_LOCAL | RTLD_DEEPBIND);
@@ -219,18 +288,23 @@ bool load_engine(const std::filesystem::path &dir) {
     logf(RETRO_LOG_ERROR, "cannot load %s: %s", lib.c_str(), dlerror());
     return false;
   }
+#endif
   if (!(sym(engine.appInit, "VPinballAppInit") && sym(engine.appIterate, "VPinballAppIterate") && sym(engine.init, "VPinballInit") &&
         sym(engine.setHint, "VPinballSetHint") && sym(engine.saveInt, "VPinballSaveValueInt") && sym(engine.play, "VPinballPlay") &&
         sym(engine.stop, "VPinballStop") && sym(engine.captureFrame, "VPinballCaptureFrame") && sym(engine.pushKey, "VPinballPushKey") &&
         sym(engine.setAudioCallback, "VPinballSetAudioCallback"))) {
+#ifdef _WIN32
+    FreeLibrary(static_cast<HMODULE>(engine.handle));
+#else
     dlclose(engine.handle);
+#endif
     engine = Engine{};
     return false;
   }
-  engine.appShutdown = reinterpret_cast<void (*)()>(dlsym(engine.handle, "VPinballAppShutdown")); // optional
-  engine.captureFrames = reinterpret_cast<int (*)(unsigned, WindowFrameCb, void *)>(dlsym(engine.handle, "VPinballCaptureFrames")); // optional
-  engine.setAncillaryCapture = reinterpret_cast<int (*)(int, int, int)>(dlsym(engine.handle, "VPinballSetAncillaryCapture"));   // optional
-  engine.saveString = reinterpret_cast<void (*)(const char *, const char *, const char *)>(dlsym(engine.handle, "VPinballSaveValueString"));
+  engine.appShutdown = reinterpret_cast<void (*)()>(engine_sym("VPinballAppShutdown")); // optional
+  engine.captureFrames = reinterpret_cast<int (*)(unsigned, WindowFrameCb, void *)>(engine_sym("VPinballCaptureFrames")); // optional
+  engine.setAncillaryCapture = reinterpret_cast<int (*)(int, int, int)>(engine_sym("VPinballSetAncillaryCapture"));   // optional
+  engine.saveString = reinterpret_cast<void (*)(const char *, const char *, const char *)>(engine_sym("VPinballSaveValueString"));
   return true;
 }
 
@@ -429,24 +503,27 @@ RETRO_API bool retro_load_game(const retro_game_info *g) {
   // frontends (RetroXR) run a copy of the core from a temporary folder.
   std::filesystem::path engine_dir = core_dir() / "vpinball";
   if (const char *e = getenv("VPX_LIBRETRO_ENGINE_DIR")) {
-    engine_dir = e;
-  } else if (!std::filesystem::exists(engine_dir / "libvpinball.so")) {
+    engine_dir = path_from_utf8(e);
+  } else if (!std::filesystem::exists(engine_dir / ENGINE_LIB)) {
     const char *sys = nullptr;
     if (env_cb(RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY, &sys) && sys && *sys) {
-      for (const auto &c : {std::filesystem::path(sys) / "vpinball", std::filesystem::path(sys)})
-        if (std::filesystem::exists(c / "libvpinball.so")) { engine_dir = c; break; }
+      for (const auto &c : {path_from_utf8(sys) / "vpinball", path_from_utf8(sys)})
+        if (std::filesystem::exists(c / ENGINE_LIB)) { engine_dir = c; break; }
     }
   }
 
   // Preferences (ini, nvram, ...) go under the frontend's save directory, not the user's data home
+  // (Windows: SDL's pref path is the roaming AppData folder, not redirectable by an environment variable: VPX keeps its ini there)
+#ifndef _WIN32
   const char *save_dir = nullptr;
-  if (env_cb(RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY, &save_dir) && save_dir && *save_dir) setenv("XDG_DATA_HOME", save_dir, 1);
+  if (env_cb(RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY, &save_dir) && save_dir && *save_dir) set_env("XDG_DATA_HOME", save_dir);
+#endif
   // Audio goes to the frontend: VPX plays on a silent SDL device whose mix is copied to on_audio
-  setenv("SDL_AUDIODRIVER", "dummy", 1);
+  set_env("SDL_AUDIODRIVER", "dummy");
 #ifdef __ANDROID__
   // No SDLActivity / ANativeWindow here (the frontend's own Activity owns the display): SDL's offscreen video driver gives VPX windows that
   // exist only in memory; BGFX runs headless (patch 0011) and the playfield is read back
-  setenv("SDL_VIDEODRIVER", "offscreen", 1);
+  set_env("SDL_VIDEODRIVER", "offscreen");
 #endif
 
   // Absolute: VPX builds its asset paths from it, and a frontend may start the core from a relative path
@@ -468,7 +545,8 @@ RETRO_API bool retro_load_game(const retro_game_info *g) {
   engine.setAudioCallback(on_audio, nullptr);
   engine.setHint("VPX_HIDE_WINDOWS", "1");
   engine.setHint("VPX_NO_PRESENT", "1"); // frames are rendered offscreen and read back: nothing is presented to a window
-  engine.setHint("VPX_APP_PATH", engine_dir.c_str());
+  const std::string engine_dir_utf8 = path_str(engine_dir);
+  engine.setHint("VPX_APP_PATH", engine_dir_utf8.c_str());
   if (!engine.initialized) {
     if (engine.appInit() != 0) { // VPINBALL_STATUS_SUCCESS == 0
       logf(RETRO_LOG_ERROR, "VPinballAppInit failed (no usable video device?)");
@@ -486,11 +564,12 @@ RETRO_API bool retro_load_game(const retro_game_info *g) {
   if (engine.saveString) {
     const char *sys = nullptr;
     if (env_cb(RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY, &sys) && sys && *sys) {
-      const std::filesystem::path pm = std::filesystem::absolute(std::filesystem::path(sys) / "pinmame");
+      const std::filesystem::path pm = std::filesystem::absolute(path_from_utf8(sys) / "pinmame");
       std::error_code ec;
       std::filesystem::create_directories(pm / "roms", ec);
-      engine.saveString("Plugin.PinMAME", "PinMAMEPath", pm.c_str());
-      logf(RETRO_LOG_INFO, "PinMAME folder: %s", pm.c_str());
+      const std::string pm_utf8 = path_str(pm);
+      engine.saveString("Plugin.PinMAME", "PinMAMEPath", pm_utf8.c_str());
+      logf(RETRO_LOG_INFO, "PinMAME folder: %s", pm_utf8.c_str());
     }
   }
   if (sections && engine.setAncillaryCapture && engine.captureFrames) {

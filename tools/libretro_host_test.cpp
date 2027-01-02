@@ -1,8 +1,14 @@
 // license:GPLv3+
 // Minimal Libretro host for automated checks of the core: load/run/unload the same content several times in ONE process.
-// usage: libretro_host_test <core.so> <content.vpx> [cycles=3] [frames=1500] [save_dir]
+// usage: libretro_host_test <core.so|core.dll> <content.vpx> [cycles=3] [frames=1500] [save_dir]
+//        libretro_host_test <core> : only loads the core and prints retro_api_version / retro_get_system_info (no display, no content)
 // Exit code 0 when every cycle loaded, presented at least one real frame, and unloaded cleanly.
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#else
 #include <dlfcn.h>
+#endif
 
 #include <algorithm>
 #include <chrono>
@@ -70,7 +76,11 @@ static void input_poll_cb() {}
 static int16_t input_state_cb(unsigned port, unsigned dev, unsigned, unsigned id) { return port == 0 && dev == RETRO_DEVICE_JOYPAD && (pad_mask >> id & 1); }
 
 template <typename T> static T must(void *lib, const char *name) {
+#ifdef _WIN32
+  T f = reinterpret_cast<T>(reinterpret_cast<void *>(GetProcAddress(static_cast<HMODULE>(lib), name)));
+#else
   T f = reinterpret_cast<T>(dlsym(lib, name));
+#endif
   if (!f) { fprintf(stderr, "missing %s\n", name); exit(2); }
   return f;
 }
@@ -88,13 +98,44 @@ static std::vector<std::string> split(const std::string &s, char c) { std::vecto
 int main(int argc, char **argv) {
   if (const char *q = getenv("VPX_TEST_SEQ")) for (auto &t : split(q, ',')) { auto f = split(t, ':'); if (f.size() == 3) sequence.push_back({atoi(f[0].c_str()), atoi(f[2].c_str()), button_bit(f[1])}); }
   if (const char *q = getenv("VPX_TEST_DUMP_AT")) for (auto &t : split(q, ',')) dump_at.push_back(atoi(t.c_str()));
-  if (argc < 3) { fprintf(stderr, "usage: %s core.so content [cycles] [frames] [save_dir]\n", argv[0]); return 2; }
+  if (argc < 2) { fprintf(stderr, "usage: %s core content [cycles] [frames] [save_dir]\n", argv[0]); return 2; }
   const int sleep_ms = getenv("VPX_TEST_SLEEP_MS") ? atoi(getenv("VPX_TEST_SLEEP_MS")) : 2; // 16: about real time
   const int cycles = argc > 3 ? atoi(argv[3]) : 3;
   const int frames = argc > 4 ? atoi(argv[4]) : 1500;
   if (argc > 5) save_dir = argv[5];
+#ifdef _WIN32
+  void *lib = LoadLibraryA(argv[1]);
+  if (!lib) { fprintf(stderr, "LoadLibrary %s: error %lu\n", argv[1], GetLastError()); return 2; }
+#else
   void *lib = dlopen(argv[1], RTLD_NOW);
   if (!lib) { fprintf(stderr, "dlopen: %s\n", dlerror()); return 2; }
+#endif
+  if (argc == 2) { // smoke test: the entry points exist and answer without an engine
+    auto api = must<unsigned (*)()>(lib, "retro_api_version");
+    auto info = must<void (*)(retro_system_info *)>(lib, "retro_get_system_info");
+    for (const char *n : {"retro_init", "retro_deinit", "retro_run", "retro_load_game", "retro_unload_game", "retro_get_system_av_info", "retro_set_environment"}) must<void *>(lib, n);
+    retro_system_info si{};
+    info(&si);
+    printf("retro_api_version %u, library '%s' version '%s' extensions '%s' need_fullpath %d\n", api(), si.library_name, si.library_version, si.valid_extensions, (int)si.need_fullpath);
+    bool good = api() == RETRO_API_VERSION && si.library_name && si.valid_extensions && !strcmp(si.valid_extensions, "vpx");
+    // VPX_TEST_ENGINE=<path to libvpinball.so / vpinball.dll>: the engine and its libraries also load and answer (no display needed)
+    if (const char *engine = getenv("VPX_TEST_ENGINE")) {
+#ifdef _WIN32
+      void *e = reinterpret_cast<void *>(LoadLibraryExA(engine, nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS));
+      if (!e) fprintf(stderr, "LoadLibrary %s: error %lu\n", engine, GetLastError());
+#else
+      void *e = dlopen(engine, RTLD_NOW);
+      if (!e) fprintf(stderr, "dlopen: %s\n", dlerror());
+#endif
+      if (!e) return 2;
+      auto version = must<const char *(*)()>(e, "VPinballGetVersionStringFull");
+      for (const char *n : {"VPinballAppInit", "VPinballAppIterate", "VPinballInit", "VPinballPlay", "VPinballStop", "VPinballCaptureFrame", "VPinballPushKey", "VPinballSetAudioCallback", "VPinballAppShutdown"}) must<void *>(e, n);
+      printf("engine %s: VPinballGetVersionStringFull = '%s'\n", engine, version());
+    }
+    printf("RESULT %s\n", good ? "PASS" : "FAIL");
+    return good ? 0 : 1;
+  }
+  if (argc < 3) return 2;
   auto set_env = must<void (*)(retro_environment_t)>(lib, "retro_set_environment");
   auto set_video = must<void (*)(retro_video_refresh_t)>(lib, "retro_set_video_refresh");
   auto set_as = must<void (*)(retro_audio_sample_t)>(lib, "retro_set_audio_sample");

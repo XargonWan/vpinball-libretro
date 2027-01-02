@@ -70,6 +70,19 @@ app object dies; in a host process they were destroyed at exit, where `~Window` 
 RetroXR test suite never exited after the test finished: gdb showed `exit` -> `VPX::Window::~Window` -> `SDL_RunOnMainThread`). The core calls it on unload,
 so no window or video subsystem outlives the content. Verified: 3 load/unload cycles in `libretro_host_test` (process exits), and 2 rounds in RetroXR.
 
+### 0013-build-libvpinball-as-dll-on-windows-mingw.patch
+`BUILD_LIBVPINBALL` also for `-DPLATFORM=windows-mingw -DARCH=x64` (MSYS2 UCRT64, GCC): `vpinball.dll` from the same library target as Linux, plugins static.
+Toolchain choice: MinGW/UCRT64, not MSVC. The library target is the mobile/Linux one (GCC-style flags, static plugins, `VPX_LIB_SOURCES`); the MSVC `windows` platform
+only has the editor / standalone player targets, and its dependencies (`platforms/windows-x64/external.sh`) are MSVC static libs. `windows-mingw-x64/external.sh` builds
+everything the library needs (BGFX static, SDL3/FreeImage/FFmpeg/PinMAME/... as DLLs with import libraries, libwinevbs).
+- Link list uses the `*64` names of that platform (`bgfx64`, `SDL364`, `pinmame64`, ...), `WINBOOL=int`, `WIN32_LEAN_AND_MEAN`, `NOMINMAX`, the wine `msvcrt` include dir and no `__WINESRC__`, like the platform's player target; output is `vpinball.dll` (no `lib` prefix); OpenXR is left out (`-DENABLE_XR=OFF`).
+- `WebServer.cpp`: the companion web server (POSIX: dirent, getifaddrs, gmtime_r) is stubbed out on Windows; `src/core/main.cpp` (the player's main) is left out of the library sources.
+- LTO is off for this library (the LTO link reports duplicate linkonce `CComObject<...>` thunks with MinGW).
+- `VPINBALLAPI` is `dllexport` on `_WIN32` (was `_MSC_VER` only: with GCC it would have been `visibility`, which MinGW ignores).
+- The engine's DLLs (SDL3, FFmpeg, PinMAME, ...) are the ones `external.sh` puts in `third-party/runtime-libs/windows-mingw-x64`; `tools/stage-package-windows.sh` ships them beside `vpinball.dll`.
+- Verified: see `.github/workflows/windows.yml` (builds, exports `VPinball*`, loads the engine and core DLLs without a GPU). NOT verified: rendering/audio/input at runtime on Windows (no Windows GPU available here).
+- Known: VPX's preferences live in the roaming AppData folder on Windows (SDL pref path), the core cannot redirect them to the frontend's save directory; the process code page must be UTF-8 for non-ASCII paths (the manifest of an EXE, not of a DLL, decides that).
+
 ## Core status (src/libretro.cpp)
 The core dlopens `<core dir>/vpinball/libvpinball.so` (`tools/stage-package.sh` builds that layout), uses `RTLD_DEEPBIND`
 (RetroArch links SDL2, whose `SDL_*` symbols would otherwise capture libvpinball's SDL3 calls), puts VPX preferences under the
