@@ -86,3 +86,10 @@ Input: the core maps the pad to those keys (`push_input`); that mapping is not e
 6. Input injection via InputManager.
 7. Configurable root/prefs/PinMAME paths.
 8. Synchronous table load/unload.
+
+### 0012-add-vpinballcaptureframes-ancillary-displays.patch
+`VPinballSetAncillaryCapture(window, w, h)` (before `VPinballPlay`) makes an ancillary output (1 backglass, 2 score view, 3 topper) an offscreen
+capture output, the others being disabled; `VPinballCaptureFrames(mask, cb, user)` reads the chosen windows back in one batch and calls
+`cb(window, rgba, w, h, user)` per window. The host frame sink of `RenderDevice` now also gets the request's name, which carries the window.
+- Verified: backglass frames arrive (`docs/sections.md`). Not verified: content in the ancillary displays (no test table has any), score view and topper frames.
+
