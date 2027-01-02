@@ -4,11 +4,14 @@
 // Exit code 0 when every cycle loaded, presented at least one real frame, and unloaded cleanly.
 #include <dlfcn.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <vector>
+#include <cstdint>
 #include <thread>
 
 #include "libretro.h"
@@ -34,11 +37,33 @@ static bool env_cb(unsigned cmd, void *data) {
   }
 }
 static unsigned last_w, last_h;
-static void video_cb(const void *data, unsigned w, unsigned h, size_t) { (data ? frames_real : frames_dup)++; last_w = w; last_h = h; }
+static std::vector<uint32_t> last_frame;
+static int16_t audio_peak = 0;
+static unsigned pad_mask = 0; // RETRO_DEVICE_ID_JOYPAD_* bits held by the test
+static void video_cb(const void *data, unsigned w, unsigned h, size_t pitch) {
+  (data ? frames_real : frames_dup)++;
+  last_w = w; last_h = h;
+  if (data) {
+    last_frame.resize(size_t(w) * h);
+    for (unsigned y = 0; y < h; ++y) memcpy(&last_frame[size_t(y) * w], static_cast<const uint8_t *>(data) + y * pitch, w * 4);
+  }
+}
+static void write_ppm(const char *path) {
+  FILE *f = fopen(path, "wb");
+  if (!f || last_frame.empty()) return;
+  fprintf(f, "P6\n%u %u\n255\n", last_w, last_h);
+  for (uint32_t px : last_frame) { const uint8_t rgb[3] = {uint8_t(px >> 16), uint8_t(px >> 8), uint8_t(px)}; fwrite(rgb, 1, 3, f); }
+  fclose(f);
+}
+static unsigned colours() { // distinct colours among a sparse sample of the last frame
+  std::vector<uint32_t> s;
+  for (size_t i = 0; i < last_frame.size(); i += 97) s.push_back(last_frame[i] & 0xF8F8F8);
+  std::sort(s.begin(), s.end()); return unsigned(std::unique(s.begin(), s.end()) - s.begin());
+}
 static void audio_sample_cb(int16_t, int16_t) {}
-static size_t audio_batch_cb(const int16_t *, size_t frames) { audio_frames += frames; return frames; }
+static size_t audio_batch_cb(const int16_t *d, size_t frames) { audio_frames += frames; for (size_t i = 0; i < frames * 2; ++i) audio_peak = std::max<int16_t>(audio_peak, d[i] < 0 ? -d[i] : d[i]); return frames; }
 static void input_poll_cb() {}
-static int16_t input_state_cb(unsigned, unsigned, unsigned, unsigned) { return 0; }
+static int16_t input_state_cb(unsigned port, unsigned dev, unsigned, unsigned id) { return port == 0 && dev == RETRO_DEVICE_JOYPAD && (pad_mask >> id & 1); }
 
 template <typename T> static T must(void *lib, const char *name) {
   T f = reinterpret_cast<T>(dlsym(lib, name));
@@ -74,10 +99,29 @@ int main(int argc, char **argv) {
     const auto t0 = std::chrono::steady_clock::now();
     if (!load(&gi)) { printf("cycle %d: load FAILED\n", c); ok = false; break; }
     const double load_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    // VPX_TEST_PRESS=1: after a third of the run hold both flippers (L, R) and the launch button for a while, then release
+    const bool press = getenv("VPX_TEST_PRESS") != nullptr;
+    std::vector<uint32_t> earlier, before, during;
     for (int i = 0; i < frames; ++i) {
+      if (press) {
+        pad_mask = (i >= frames / 3 && i < frames / 2) ? (1u << RETRO_DEVICE_ID_JOYPAD_L | 1u << RETRO_DEVICE_ID_JOYPAD_R) : 0;
+        if (i == frames / 3 - 60) earlier = last_frame;
+        if (i == frames / 3 - 1) before = last_frame;
+        if (i == frames / 2 - 1) during = last_frame;
+      }
       run();
       std::this_thread::sleep_for(std::chrono::milliseconds(2));
     }
+    pad_mask = 0;
+    if (press && before.size() == during.size() && !before.empty()) {
+      // Temporal dithering changes a lot of pixels between any two frames: what the flippers add is measured against two idle frames
+      size_t changed = 0, idle = 0;
+      for (size_t k = 0; k < before.size(); k += 3) changed += before[k] != during[k];
+      if (earlier.size() == before.size()) for (size_t k = 0; k < before.size(); k += 3) idle += earlier[k] != before[k];
+      printf("press: %zu sampled pixels differ while the flippers are held, %zu between two idle frames (of %zu)\n", changed, idle, before.size() / 3);
+    }
+    if (const char *dump = getenv("VPX_TEST_DUMP")) write_ppm(dump);
+    printf("frame: %ux%u, ~%u colours, audio peak %d\n", last_w, last_h, colours(), (int)audio_peak);
     unload();
     const bool cycle_ok = frames_real > 0;
     printf("cycle %d: %ux%u, loaded in %.1fs, %d runs: %u real frames, %u duplicates, %u audio frames -> %s\n", c, last_w, last_h, load_s, frames, frames_real, frames_dup,

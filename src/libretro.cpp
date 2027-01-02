@@ -41,6 +41,7 @@ struct Engine {
   void *handle = nullptr;
   int (*appInit)() = nullptr;
   void (*appIterate)() = nullptr;
+  void (*saveString)(const char *, const char *, const char *) = nullptr; // optional
   void (*appShutdown)() = nullptr; // optional: older libvpinball builds lack it
   void (*init)(EventCb, RumbleCb) = nullptr;
   void (*setHint)(const char *, const char *) = nullptr;
@@ -152,6 +153,7 @@ bool load_engine(const std::filesystem::path &dir) {
     return false;
   }
   engine.appShutdown = reinterpret_cast<void (*)()>(dlsym(engine.handle, "VPinballAppShutdown")); // optional
+  engine.saveString = reinterpret_cast<void (*)(const char *, const char *, const char *)>(dlsym(engine.handle, "VPinballSaveValueString"));
   return true;
 }
 
@@ -345,6 +347,8 @@ RETRO_API bool retro_load_game(const retro_game_info *g) {
   // Audio goes to the frontend: VPX plays on a silent SDL device whose mix is copied to on_audio
   setenv("SDL_AUDIODRIVER", "dummy", 1);
 
+  // Absolute: VPX builds its asset paths from it, and a frontend may start the core from a relative path
+  engine_dir = std::filesystem::absolute(engine_dir).lexically_normal();
   if (!load_engine(engine_dir)) return false;
 
   player_ready = player_failed = player_closed = false;
@@ -372,6 +376,18 @@ RETRO_API bool retro_load_game(const retro_game_info *g) {
   engine.saveInt("Player", "StartupWizardVersion", 1);
   engine.saveInt("Player", "NumberOfTimesToShowTouchMessage", 0);
   engine.saveInt("Player", "PlayfieldFullScreen", 0);
+  // PinMAME's folder (roms/, nvram/, ...): under the frontend's system directory instead of ~/.pinmame, so that the player puts ROMs
+  // where the frontend keeps the core's files (<system>/pinmame/roms/<rom>.zip)
+  if (engine.saveString) {
+    const char *sys = nullptr;
+    if (env_cb(RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY, &sys) && sys && *sys) {
+      const std::filesystem::path pm = std::filesystem::absolute(std::filesystem::path(sys) / "pinmame");
+      std::error_code ec;
+      std::filesystem::create_directories(pm / "roms", ec);
+      engine.saveString("Plugin.PinMAME", "PinMAMEPath", pm.c_str());
+      logf(RETRO_LOG_INFO, "PinMAME folder: %s", pm.c_str());
+    }
+  }
   engine.saveInt("Player", "PlayfieldWidth", VIEW_W);
   engine.saveInt("Player", "PlayfieldHeight", VIEW_H);
 
