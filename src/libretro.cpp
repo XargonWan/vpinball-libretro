@@ -62,6 +62,7 @@ retro_input_state_t input_state_cb;
 retro_log_printf_t log_cb;
 
 unsigned VIEW_W = 540, VIEW_H = 960; // set from the core option at load time
+bool start_adds_coin = true;          // vpinball_start_adds_coin
 
 // Core options (applied when content is loaded)
 void read_options() {
@@ -72,6 +73,8 @@ void read_options() {
     if (sscanf(v.value, "%ux%u", &a, &b) == 2 && a >= 320 && b >= 240 && a <= 4096 && b <= 4096) { w = a; h = b; }
   }
   VIEW_W = w; VIEW_H = h;
+  retro_variable c{"vpinball_start_adds_coin", nullptr};
+  start_adds_coin = !(env_cb && env_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &c) && c.value && std::string(c.value) == "disabled");
 }
 
 std::atomic<bool> player_ready{false}, player_failed{false}, player_closed{false};
@@ -185,7 +188,7 @@ void push_input() {
   const int ry = analog(RETRO_DEVICE_INDEX_ANALOG_RIGHT, RETRO_DEVICE_ID_ANALOG_Y);
   const bool want[] = {
       pad(RETRO_DEVICE_ID_JOYPAD_L),      pad(RETRO_DEVICE_ID_JOYPAD_R),     pad(RETRO_DEVICE_ID_JOYPAD_L2),
-      pad(RETRO_DEVICE_ID_JOYPAD_R2),     pad(RETRO_DEVICE_ID_JOYPAD_START), pad(RETRO_DEVICE_ID_JOYPAD_SELECT),
+      pad(RETRO_DEVICE_ID_JOYPAD_R2),     pad(RETRO_DEVICE_ID_JOYPAD_START), pad(RETRO_DEVICE_ID_JOYPAD_SELECT) || (start_adds_coin && pad(RETRO_DEVICE_ID_JOYPAD_START)),
       pad(RETRO_DEVICE_ID_JOYPAD_B) || ry > ANALOG_THRESHOLD, // pulling the right stick back launches the ball
       lx < -ANALOG_THRESHOLD,             lx > ANALOG_THRESHOLD,             ly < -ANALOG_THRESHOLD,
   };
@@ -277,6 +280,7 @@ RETRO_API void retro_set_environment(retro_environment_t cb) {
   cb(RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME, &no_game);
   static const retro_variable vars[] = {
       {"vpinball_view_size", "View size (restart content to apply); 540x960|720x1280|1080x1920|960x540|1280x720|1920x1080"},
+      {"vpinball_start_adds_coin", "START also adds a credit (tables with PinMAME need one to start); enabled|disabled"},
       {nullptr, nullptr}};
   cb(RETRO_ENVIRONMENT_SET_VARIABLES, const_cast<retro_variable *>(vars));
   retro_log_callback l;
