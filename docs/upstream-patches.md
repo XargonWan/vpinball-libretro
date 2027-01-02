@@ -69,7 +69,7 @@ The core dlopens `<core dir>/vpinball/libvpinball.so` (`tools/stage-package.sh` 
 (RetroArch links SDL2, whose `SDL_*` symbols would otherwise capture libvpinball's SDL3 calls), puts VPX preferences under the
 frontend save directory (`XDG_DATA_HOME`), and shows the playfield frames read back with `VPinballCaptureFrame`.
 Reload in the same process verified with `tools/libretro_host_test.cpp` (3 cycles). Verified with RetroArch (null drivers, SDL on Wayland): table starts, frames arrive (`docs/retroarch-frame.png`), clean unload, exit code 0.
-Input: the core maps the pad to those keys (`push_input`); that mapping is not exercised by an automated test yet (RetroArch null input). Audio: the core queues each source's mix and sums them per `retro_run`, reporting the device rate (44100 Hz) to the frontend. NOT done yet: reload in the same process, core options, release packaging.
+Input: the core maps the pad to those keys (`push_input`); that mapping is not exercised by an automated test yet (RetroArch null input). Audio: the core queues each source's mix and sums them per `retro_run`, reporting the device rate (44100 Hz) to the frontend. Core option `vpinball_view_size` (portrait and landscape sizes, applied at load; verified 1280x720 and 540x960). NOT done yet: release packaging, verified CI.
 
 ## Planned (from the Milestone 0 analysis):
 1. Desktop build of libvpinball without SDL main callbacks / forced mobile mode.
