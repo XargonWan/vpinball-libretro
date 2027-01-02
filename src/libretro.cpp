@@ -35,6 +35,7 @@ enum { EV_INIT_COMPLETE, EV_EXTRACT_SCRIPT, EV_LOADING, EV_PLAYER_READY, EV_PLAY
 typedef void (*EventCb)(int, const char *);
 typedef void (*RumbleCb)(float, float, unsigned int);
 typedef void (*FrameCb)(const void *, unsigned int, unsigned int, void *);
+typedef void (*WindowFrameCb)(int, const void *, unsigned int, unsigned int, void *);
 typedef void (*AudioCb)(const void *, unsigned int, unsigned int, unsigned int, int, unsigned int, void *);
 
 struct Engine {
@@ -49,6 +50,8 @@ struct Engine {
   int (*play)(const char *) = nullptr;
   int (*stop)() = nullptr;
   int (*captureFrame)(FrameCb, void *) = nullptr;
+  int (*captureFrames)(unsigned, WindowFrameCb, void *) = nullptr; // optional: the ancillary displays
+  int (*setAncillaryCapture)(int, int, int) = nullptr;              // optional
   int (*pushKey)(int, int) = nullptr;
   void (*setAudioCallback)(AudioCb, void *) = nullptr;
   bool initialized = false; // VPinballInit may only run once per process
@@ -63,6 +66,26 @@ retro_log_printf_t log_cb;
 
 unsigned VIEW_W = 540, VIEW_H = 960; // set from the core option at load time
 
+// Sections: with the option `vpinball_sections` = all, the frame carries every display of the table, one under the other, each in
+// a region whose size follows from the playfield's width W alone (see docs/sections.md):
+//   playfield  W x VIEW_H      backglass  W x 3W/4      score view (DMD, segments)  W x W/4      topper  W x W/4
+// A display the table does not use is black. The frame is W x (VIEW_H + 5W/4), so a frontend finds the regions from its size.
+enum { WIN_PLAYFIELD, WIN_BACKGLASS, WIN_SCOREVIEW, WIN_TOPPER, WIN_COUNT };
+bool sections = false;
+unsigned region_h(int window) {
+  switch (window) {
+  case WIN_PLAYFIELD: return VIEW_H;
+  case WIN_BACKGLASS: return VIEW_W * 3 / 4;
+  default: return VIEW_W / 4;
+  }
+}
+unsigned region_y(int window) {
+  unsigned y = 0;
+  for (int i = 0; i < window; ++i) y += region_h(i);
+  return y;
+}
+unsigned canvas_h() { return sections ? region_y(WIN_COUNT - 1) + region_h(WIN_COUNT - 1) : VIEW_H; }
+
 // Core options (applied when content is loaded)
 void read_options() {
   retro_variable v{"vpinball_view_size", nullptr};
@@ -72,10 +95,13 @@ void read_options() {
     if (sscanf(v.value, "%ux%u", &a, &b) == 2 && a >= 320 && b >= 240 && a <= 4096 && b <= 4096) { w = a; h = b; }
   }
   VIEW_W = w; VIEW_H = h;
+  retro_variable sec{"vpinball_sections", nullptr};
+  sections = env_cb && env_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &sec) && sec.value && std::string(sec.value) == "all";
 }
 
 std::atomic<bool> player_ready{false}, player_failed{false}, player_closed{false};
 std::atomic<bool> capture_pending{false};
+std::atomic<unsigned> window_frames[4]{};
 std::atomic<unsigned> frames_requested{0}, frames_received{0}, request_failures{0};
 std::mutex frame_mutex;
 std::vector<uint32_t> frame_xrgb; // latest frame, XRGB8888
@@ -112,21 +138,59 @@ void on_event(int ev, const char *) {
 }
 void on_rumble(float, float, unsigned int) {}
 
+// Puts a display's RGBA frame in its region of the canvas: fitted whole, centred, black around, averaged 2 x 2 when it is larger.
+void put_region(int window, const uint8_t *rgba, unsigned w, unsigned h) {
+  const unsigned rw = VIEW_W, rh = region_h(window), ry = region_y(window);
+  if (w == 0 || h == 0) return;
+  // the scale that fits (fixed point 16.16 of source pixels per destination pixel)
+  const uint64_t fit_w = (uint64_t(w) << 16) / rw, fit_h = (uint64_t(h) << 16) / rh;
+  const uint64_t step = fit_w > fit_h ? fit_w : fit_h;
+  const unsigned dw = unsigned((uint64_t(w) << 16) / step), dh = unsigned((uint64_t(h) << 16) / step);
+  const unsigned ox = (rw - dw) / 2, oy = (rh - dh) / 2;
+  uint32_t *dst = frame_xrgb.data() + size_t(ry) * rw;
+  std::fill(dst, dst + size_t(rw) * rh, 0u);
+  for (unsigned y = 0; y < dh; ++y)
+    for (unsigned x = 0; x < dw; ++x) {
+      unsigned sx = unsigned((uint64_t(x) * step) >> 16), sy = unsigned((uint64_t(y) * step) >> 16);
+      unsigned r = 0, g = 0, b = 0, n = 0;
+      for (unsigned dy = 0; dy < 2 && sy + dy < h; ++dy)
+        for (unsigned dx = 0; dx < 2 && sx + dx < w; ++dx) {
+          const uint8_t *p = rgba + (size_t(sy + dy) * w + sx + dx) * 4;
+          r += p[0]; g += p[1]; b += p[2]; ++n;
+        }
+      if (n) dst[size_t(y + oy) * rw + x + ox] = ((r / n) << 16) | ((g / n) << 8) | (b / n);
+    }
+}
+
 // Called from a VPX worker thread
-void on_frame(const void *rgba, unsigned w, unsigned h, void *) {
+void on_window_frame(int window, const void *rgba, unsigned w, unsigned h, void *) {
+  if (window >= 0 && window < 4) ++window_frames[window];
   {
     std::lock_guard<std::mutex> lock(frame_mutex);
-    frame_xrgb.resize(size_t(w) * h);
     const uint8_t *p = static_cast<const uint8_t *>(rgba);
-    for (size_t i = 0, n = size_t(w) * h; i < n; ++i, p += 4)
-      frame_xrgb[i] = (uint32_t(p[0]) << 16) | (uint32_t(p[1]) << 8) | uint32_t(p[2]);
-    frame_w = w;
-    frame_h = h;
+    if (!sections) {
+      frame_xrgb.resize(size_t(w) * h);
+      for (size_t i = 0, n = size_t(w) * h; i < n; ++i, p += 4)
+        frame_xrgb[i] = (uint32_t(p[0]) << 16) | (uint32_t(p[1]) << 8) | uint32_t(p[2]);
+      frame_w = w;
+      frame_h = h;
+    } else if (window >= 0 && window < WIN_COUNT) {
+      frame_xrgb.resize(size_t(VIEW_W) * canvas_h());
+      if (window == WIN_PLAYFIELD && (w != VIEW_W || h != VIEW_H)) {
+        // the table's own view may not follow the size asked for: fitted like the others
+      }
+      put_region(window, p, w, h);
+      frame_w = VIEW_W;
+      frame_h = canvas_h();
+    }
     frame_fresh = true;
   }
-  ++frames_received;
-  capture_pending = false;
+  if (window == WIN_PLAYFIELD) {
+    ++frames_received;
+    capture_pending = false;
+  }
 }
+void on_frame(const void *rgba, unsigned w, unsigned h, void *user) { on_window_frame(WIN_PLAYFIELD, rgba, w, h, user); }
 
 template <typename T> bool sym(T &dst, const char *name) {
   dst = reinterpret_cast<T>(dlsym(engine.handle, name));
@@ -153,6 +217,8 @@ bool load_engine(const std::filesystem::path &dir) {
     return false;
   }
   engine.appShutdown = reinterpret_cast<void (*)()>(dlsym(engine.handle, "VPinballAppShutdown")); // optional
+  engine.captureFrames = reinterpret_cast<int (*)(unsigned, WindowFrameCb, void *)>(dlsym(engine.handle, "VPinballCaptureFrames")); // optional
+  engine.setAncillaryCapture = reinterpret_cast<int (*)(int, int, int)>(dlsym(engine.handle, "VPinballSetAncillaryCapture"));   // optional
   engine.saveString = reinterpret_cast<void (*)(const char *, const char *, const char *)>(dlsym(engine.handle, "VPinballSaveValueString"));
   return true;
 }
@@ -276,6 +342,7 @@ RETRO_API void retro_set_environment(retro_environment_t cb) {
   bool no_game = false;
   cb(RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME, &no_game);
   static const retro_variable vars[] = {
+      {"vpinball_sections", "Displays in the frame (restart content to apply); playfield|all"},
       {"vpinball_view_size", "View size (restart content to apply); 540x960|720x1280|1080x1920|960x540|1280x720|1920x1080"},
       {nullptr, nullptr}};
   cb(RETRO_ENVIRONMENT_SET_VARIABLES, const_cast<retro_variable *>(vars));
@@ -301,7 +368,7 @@ RETRO_API void retro_get_system_info(retro_system_info *i) {
 }
 RETRO_API void retro_get_system_av_info(retro_system_av_info *a) {
   std::memset(a, 0, sizeof(*a));
-  a->geometry = {VIEW_W, VIEW_H, VIEW_W, VIEW_H, (float)VIEW_W / VIEW_H};
+  a->geometry = {VIEW_W, canvas_h(), VIEW_W, canvas_h(), (float)VIEW_W / canvas_h()};
   a->timing = {60.0, (double)audio_rate.load()};
 }
 RETRO_API void retro_set_controller_port_device(unsigned, unsigned) {}
@@ -388,6 +455,12 @@ RETRO_API bool retro_load_game(const retro_game_info *g) {
       logf(RETRO_LOG_INFO, "PinMAME folder: %s", pm.c_str());
     }
   }
+  if (sections && engine.setAncillaryCapture && engine.captureFrames) {
+    engine.setAncillaryCapture(WIN_BACKGLASS, 1024, 768);
+    engine.setAncillaryCapture(WIN_SCOREVIEW, 1024, 256);
+    engine.setAncillaryCapture(WIN_TOPPER, 1024, 256);
+  } else
+    sections = false; // an engine without the displays gives the playfield alone
   engine.saveInt("Player", "PlayfieldWidth", VIEW_W);
   engine.saveInt("Player", "PlayfieldHeight", VIEW_H);
 
@@ -414,6 +487,7 @@ RETRO_API void retro_unload_game(void) {
   if (!game_loaded) return;
   game_loaded = false;
   release_input();
+  if (sections) logf(RETRO_LOG_INFO, "frames by display: playfield %u, backglass %u, score view %u, topper %u", window_frames[0].load(), window_frames[1].load(), window_frames[2].load(), window_frames[3].load());
   logf(RETRO_LOG_INFO, "frame captures: %u requested, %u received, %u refused", frames_requested.load(), frames_received.load(), request_failures.load());
   if (const char *dump = getenv("VPX_LIBRETRO_DUMP_FRAME")) { // diagnostics: write the last presented frame as PPM
     std::lock_guard<std::mutex> lock(frame_mutex);
@@ -446,7 +520,7 @@ RETRO_API void retro_run(void) {
   engine.appIterate();
 
   if (!capture_pending.exchange(true)) {
-    if (engine.captureFrame(on_frame, nullptr) != 0) {
+    if ((sections ? engine.captureFrames(0xF, on_window_frame, nullptr) : engine.captureFrame(on_frame, nullptr)) != 0) {
       ++request_failures;
       capture_pending = false;
     } else
@@ -462,7 +536,7 @@ RETRO_API void retro_run(void) {
       presented = true;
     }
   }
-  if (!presented) video_cb(nullptr, VIEW_W, VIEW_H, 0); // duplicate the previous frame
+  if (!presented) video_cb(nullptr, VIEW_W, canvas_h(), 0); // duplicate the previous frame
   // frames per run at the device rate (the remainder is carried over so the average is exact)
   static unsigned audio_carry = 0;
   audio_carry += audio_rate;

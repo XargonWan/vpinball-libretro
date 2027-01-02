@@ -28,6 +28,7 @@ static bool env_cb(unsigned cmd, void *data) {
     auto *v = static_cast<retro_variable *>(data);
     const char *o = getenv("VPX_TEST_VIEW");
     if (o && !strcmp(v->key, "vpinball_view_size")) { v->value = o; return true; }
+    if (const char *sec = getenv("VPX_TEST_SECTIONS"); sec && !strcmp(v->key, "vpinball_sections")) { v->value = sec; return true; }
     return false;
   }
   case RETRO_ENVIRONMENT_SET_VARIABLES:
