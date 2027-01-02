@@ -36,7 +36,20 @@ jobs:
           tools/make-release-zip.sh staged vpinball_libretro.so.zip
       - uses: actions/upload-artifact@v4
         with: { name: vpinball_libretro-linux-x64, path: vpinball_libretro.so.zip }
-      - name: Attach to the release (tag pushes only)
+      - name: Publish the release (tag pushes only)
         if: startsWith(github.ref, 'refs/tags/v')
-        run: gh release create "$GITHUB_REF_NAME" vpinball_libretro.so.zip --title "$GITHUB_REF_NAME" --notes "Linux x86_64 core with the VPX engine, for RetroXR's downloader (unzip cores/ + system/)." || gh release upload "$GITHUB_REF_NAME" vpinball_libretro.so.zip --clobber
-        env: { GH_TOKEN: "${{ github.token }}" }
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          vpx=$(git -C third-party/vpinball rev-parse HEAD)
+          cat > notes.md <<NOTES
+          Linux x86_64 core for Visual Pinball X tables, with the VPX engine it embeds.
+
+          - vpinball_libretro.so.zip: vpinball_libretro.so (goes to cores/) and system/vpinball/ (the engine; goes to the frontend's system directory). RetroXR's core downloader unpacks it as is.
+          - VPX revision: $vpx, with the patches in patches/ applied (see docs/upstream-patches.md). Corresponding source: this tag plus that revision of https://github.com/vpinball/vpinball.
+          - Licence: GPLv3+, with files of VPX under its legacy licence (LICENSE.vpinball).
+          - PinMAME ROMs are not included: put them in <system>/pinmame/roms/.
+          NOTES
+          sed -i 's/^          //' notes.md
+          gh release create "$GITHUB_REF_NAME" vpinball_libretro.so.zip --title "$GITHUB_REF_NAME" --notes-file notes.md \
+            || gh release upload "$GITHUB_REF_NAME" vpinball_libretro.so.zip --clobber
