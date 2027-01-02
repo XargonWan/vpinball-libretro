@@ -24,6 +24,14 @@
 #include <thread>
 #include <vector>
 
+#ifdef __ANDROID__
+#include <android/log.h>
+#endif
+
+#ifndef RTLD_DEEPBIND
+#define RTLD_DEEPBIND 0 // bionic has no symbol-binding control; the engine's SDL3 is found through its own DT_NEEDED entries
+#endif
+
 #ifndef VPX_REVISION
 #define VPX_REVISION "unknown"
 #endif
@@ -93,6 +101,9 @@ void logf(retro_log_level level, const char *fmt, ...) {
     log_cb(level, "[vpinball] %s\n", buf);
   else
     fprintf(stderr, "[vpinball] %s\n", buf);
+#ifdef __ANDROID__
+  __android_log_write(level == RETRO_LOG_ERROR ? ANDROID_LOG_ERROR : (level == RETRO_LOG_WARN ? ANDROID_LOG_WARN : ANDROID_LOG_INFO), "vpinball", buf);
+#endif
 }
 
 std::filesystem::path core_dir() {
@@ -156,6 +167,25 @@ bool load_engine(const std::filesystem::path &dir) {
   engine.saveString = reinterpret_cast<void (*)(const char *, const char *, const char *)>(dlsym(engine.handle, "VPinballSaveValueString"));
   return true;
 }
+
+#ifdef __ANDROID__
+// SDL3 on Android keeps its JavaVM from JNI_OnLoad, which only runs for System.loadLibrary: a plain dlopen() of the engine (this core is
+// dlopen()ed by the frontend, and so is libvpinball) never triggers it. Hand SDL the VM the process already has (best effort, see docs/android.md).
+void android_sdl_setup_jni() {
+  using GetVMs = int (*)(void **, int, int *);
+  using OnLoad = int (*)(void *, void *);
+  auto get_vms = reinterpret_cast<GetVMs>(dlsym(RTLD_DEFAULT, "JNI_GetCreatedJavaVMs"));
+  void *sdl = dlopen("libSDL3.so", RTLD_NOW | RTLD_NOLOAD);
+  auto on_load = sdl ? reinterpret_cast<OnLoad>(dlsym(sdl, "JNI_OnLoad")) : nullptr;
+  void *vm = nullptr;
+  int count = 0;
+  if (get_vms && on_load && get_vms(&vm, 1, &count) == 0 && count > 0 && vm) {
+    on_load(vm, nullptr);
+    logf(RETRO_LOG_INFO, "SDL3 JNI_OnLoad run with the process JavaVM");
+  } else
+    logf(RETRO_LOG_WARN, "no JavaVM / SDL3 JNI_OnLoad available: SDL3 JNI features (paths, audio devices, ...) may fail");
+}
+#endif
 
 // ---- input: Libretro pad -> VPX virtual keyboard (SDL_Scancode values, VPX's default keyboard action bindings) ----
 constexpr int SC_1 = 30, SC_5 = 34, SC_Z = 29, SC_RETURN = 40, SC_SPACE = 44, SC_SLASH = 56, SC_LCTRL = 224, SC_LSHIFT = 225, SC_RCTRL = 228,
@@ -346,10 +376,18 @@ RETRO_API bool retro_load_game(const retro_game_info *g) {
   if (env_cb(RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY, &save_dir) && save_dir && *save_dir) setenv("XDG_DATA_HOME", save_dir, 1);
   // Audio goes to the frontend: VPX plays on a silent SDL device whose mix is copied to on_audio
   setenv("SDL_AUDIODRIVER", "dummy", 1);
+#ifdef __ANDROID__
+  // No SDLActivity / ANativeWindow here (the frontend's own Activity owns the display): SDL's offscreen video driver gives VPX windows that
+  // exist only in memory; BGFX runs headless (patch 0011) and the playfield is read back
+  setenv("SDL_VIDEODRIVER", "offscreen", 1);
+#endif
 
   // Absolute: VPX builds its asset paths from it, and a frontend may start the core from a relative path
   engine_dir = std::filesystem::absolute(engine_dir).lexically_normal();
   if (!load_engine(engine_dir)) return false;
+#ifdef __ANDROID__
+  if (!engine.initialized) android_sdl_setup_jni();
+#endif
 
   player_ready = player_failed = player_closed = false;
   capture_pending = false;

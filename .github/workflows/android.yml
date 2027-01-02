@@ -1,0 +1,61 @@
+# Cross-build (ubuntu runner + NDK) of libvpinball and the core for Android arm64-v8a (Meta Quest 3). Compile/link only: nothing here runs on a device.
+# See docs/android.md for what is and is not verified.
+name: android-arm64-v8a
+on:
+  workflow_dispatch:
+  push:
+    branches: [feat/android]
+    tags: ['v*']
+permissions:
+  contents: write # a tag push attaches the asset to its release
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with: { submodules: recursive }
+      - name: System packages
+        run: sudo apt-get update && sudo apt-get install -y build-essential cmake ninja-build pkg-config autoconf automake libtool nasm yasm bison flex zip unzip curl libx11-dev libgl1-mesa-dev libglu1-mesa-dev
+      - name: Android NDK
+        run: |
+          ndk=$(ls -d /usr/local/lib/android/sdk/ndk/27.* | sort -V | tail -1)
+          echo "Using NDK $ndk"
+          for v in ANDROID_NDK ANDROID_NDK_HOME ANDROID_NDK_ROOT; do echo "$v=$ndk" >> "$GITHUB_ENV"; done
+      - uses: actions/cache@v4
+        with:
+          path: third-party/vpinball/external
+          key: vpx-android-deps-${{ hashFiles('third-party/vpinball/platforms/android-arm64-v8a/external.sh', 'third-party/vpinball/platforms/config.sh') }}
+      - name: Apply patches
+        run: for p in patches/*.patch; do git -C third-party/vpinball apply "$(pwd)/$p"; done
+      - name: VPX dependencies (Android)
+        run: cd third-party/vpinball && BUILD_TYPE=Release ./platforms/android-arm64-v8a/external.sh
+      - name: libvpinball
+        run: |
+          cd third-party/vpinball
+          cmake -S . -B build/lib -DPLATFORM=android -DARCH=arm64-v8a -DCMAKE_BUILD_TYPE=Release -DBUILD_LIBVPINBALL=ON
+          cmake --build build/lib -j"$(nproc)"
+      - name: Core
+        run: |
+          cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK/build/cmake/android.toolchain.cmake" -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-33 -DCMAKE_BUILD_TYPE=Release
+          cmake --build build -j"$(nproc)"
+      - name: Check exports
+        run: |
+          nm="$ANDROID_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm"
+          file build/vpinball_libretro.so
+          "$nm" -D --defined-only build/vpinball_libretro.so | grep ' T retro_' | tee /dev/stderr | grep -q retro_run
+          "$nm" -D --defined-only third-party/vpinball/build/lib/libvpinball.so | grep ' T VPinball' | tee /dev/stderr | grep -q VPinballAppInit
+      - name: Release package
+        run: |
+          tools/stage-package.sh third-party/vpinball/build/lib third-party/vpinball staged android-arm64-v8a build
+          tools/make-release-zip.sh staged vpinball_libretro_android.so.zip vpinball_libretro_android.so
+          unzip -l vpinball_libretro_android.so.zip | grep -E 'vpinball_libretro_android.so|system/vpinball/libvpinball.so'
+      - uses: actions/upload-artifact@v4
+        with: { name: vpinball_libretro-android-arm64-v8a, path: vpinball_libretro_android.so.zip }
+      - name: Publish the release asset (tag pushes only)
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # the Linux job may have created the release already
+          gh release create "$GITHUB_REF_NAME" vpinball_libretro_android.so.zip --title "$GITHUB_REF_NAME" --notes "Android arm64-v8a (Quest 3) core, see docs/android.md. Built, not runtime-tested." \
+            || gh release upload "$GITHUB_REF_NAME" vpinball_libretro_android.so.zip --clobber

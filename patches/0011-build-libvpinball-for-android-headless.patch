@@ -1,0 +1,84 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 5266e1648..6d5c7dec4 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -87,7 +87,7 @@ project(vpinball VERSION "${VERSION_MAJOR}.${VERSION_MINOR}.${VERSION_REV}")
+ message(STATUS "VPX build: RENDERER=${RENDERER} PLATFORM=${PLATFORM} ARCH=${ARCH}")
+ 
+ option(BUILD_APP "Build the application; the plugins are always built" ON)
+-option(BUILD_LIBVPINBALL "Build libvpinball as a shared library instead of the standalone player (linux only, for embedding hosts such as a Libretro core)" OFF)
++option(BUILD_LIBVPINBALL "Build libvpinball as a shared library instead of the standalone player (linux and android only, for embedding hosts such as a Libretro core)" OFF)
+ message(STATUS "BUILD_APP: ${BUILD_APP}")
+ 
+ option(POST_BUILD_COPY_EXT_LIBS "Copy external libraries to build directory" ON)
+@@ -208,6 +208,11 @@ elseif(PLATFORM STREQUAL "linux")
+    set(CMAKE_BUILD_WITH_INSTALL_RPATH TRUE)
+ elseif(PLATFORM STREQUAL "ios" OR PLATFORM STREQUAL "ios-simulator" OR PLATFORM STREQUAL "android")
+    add_compile_options(-fPIC)
++   if(PLATFORM STREQUAL "android" AND BUILD_LIBVPINBALL)
++      # the host (a Libretro core) dlopen()s libvpinball.so from wherever the frontend keeps it: its libraries are found beside it
++      set(CMAKE_INSTALL_RPATH "$ORIGIN")
++      set(CMAKE_BUILD_WITH_INSTALL_RPATH TRUE)
++   endif()
+ elseif(PLATFORM STREQUAL "wasm")
+    add_compile_options(-pthread -fwasm-exceptions -m64)
+    add_link_options(-pthread -fwasm-exceptions -m64)
+diff --git a/make/CMakeLists_app.txt b/make/CMakeLists_app.txt
+index 4e922dffd..11fa6ca51 100644
+--- a/make/CMakeLists_app.txt
++++ b/make/CMakeLists_app.txt
+@@ -845,7 +845,8 @@ elseif(PLATFORM STREQUAL "ios" OR PLATFORM STREQUAL "ios-simulator" OR PLATFORM
+       )
+    endif()
+ 
+-   if(PLATFORM STREQUAL "android")
++   if(PLATFORM STREQUAL "android" AND NOT BUILD_LIBVPINBALL)
++      # (an embedding host talks to the C API: no Java binding, no SDLActivity)
+       list(APPEND VPINBALL_SOURCES
+          lib/bindings/java/jni/VPinballLib_JNI.cpp
+       )
+@@ -867,7 +868,7 @@ elseif(PLATFORM STREQUAL "ios" OR PLATFORM STREQUAL "ios-simulator" OR PLATFORM
+    target_compile_definitions(vpinball PRIVATE
+       __LIBVPINBALL__
+       $<$<BOOL:${BUILD_LIBVPINBALL}>:VPX_LIB_NO_SDL_MAIN>
+-      $<$<BOOL:${BUILD_LIBVPINBALL}>:VPX_LIB_DESKTOP_HOST>
++      $<$<AND:$<BOOL:${BUILD_LIBVPINBALL}>,$<NOT:$<STREQUAL:${PLATFORM},android>>>:VPX_LIB_DESKTOP_HOST>
+       __STANDALONE__
+ 
+       __LIBWINEVBS__
+diff --git a/src/renderer/RenderDevice.cpp b/src/renderer/RenderDevice.cpp
+index 1f1811a33..799c3bcaa 100644
+--- a/src/renderer/RenderDevice.cpp
++++ b/src/renderer/RenderDevice.cpp
+@@ -1234,8 +1234,10 @@ void RenderDevice::BGFXDesktopRenderLoop(const bgfx::Init& init)
+          continue;
+ 
+ #if defined(__ANDROID__)
+-      void* nwh = SDL_GetPointerProperty(SDL_GetWindowProperties(m_outputWnd[0]->GetCore()), SDL_PROP_WINDOW_ANDROID_WINDOW_POINTER, NULL);
+-      if (nwh == nullptr)
++      // An embedding host (VPX_NO_PRESENT, see VPinballCaptureFrame) owns no ANativeWindow for VPX: BGFX runs headless, frames are only rendered and read back
++      const bool hostOffscreen = SDL_GetHintBoolean("VPX_NO_PRESENT", false);
++      void* nwh = hostOffscreen ? nullptr : SDL_GetPointerProperty(SDL_GetWindowProperties(m_outputWnd[0]->GetCore()), SDL_PROP_WINDOW_ANDROID_WINDOW_POINTER, NULL);
++      if (nwh == nullptr && !hostOffscreen)
+       {
+          std::lock_guard lock(m_frameMutex);
+          m_renderFrame->Discard();
+@@ -1244,7 +1246,7 @@ void RenderDevice::BGFXDesktopRenderLoop(const bgfx::Init& init)
+          continue;
+       }
+       static void* prevNwh = init.swapChain.nwh;
+-      if (nwh != prevNwh)
++      if (!hostOffscreen && nwh != prevNwh)
+       {
+          prevNwh = nwh;
+          bgfx::SwapChain swapChain = init.swapChain;
+@@ -1982,7 +1984,8 @@ RenderDevice::RenderDevice(
+    #elif BX_PLATFORM_IOS
+    init.swapChain.nwh = VPinballLib::VPinballLib::Instance().GetMetalLayer();
+    #elif BX_PLATFORM_ANDROID
+-   init.swapChain.nwh = SDL_GetPointerProperty(SDL_GetWindowProperties(swapchainWnd->GetCore()), SDL_PROP_WINDOW_ANDROID_WINDOW_POINTER, NULL);
++   // Headless BGFX (no swapchain) when an embedding host renders offscreen and reads frames back (VPX_NO_PRESENT), as for the native XR player
++   init.swapChain.nwh = SDL_GetHintBoolean("VPX_NO_PRESENT", false) ? nullptr : SDL_GetPointerProperty(SDL_GetWindowProperties(swapchainWnd->GetCore()), SDL_PROP_WINDOW_ANDROID_WINDOW_POINTER, NULL);
+    #elif BX_PLATFORM_WINDOWS
+    init.swapChain.nwh = swapchainWnd->GetNativeHWND();
+    #elif BX_PLATFORM_STEAMLINK
